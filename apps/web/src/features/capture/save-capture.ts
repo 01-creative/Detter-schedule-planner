@@ -1,5 +1,5 @@
 import type { CaptureSource, InboxItem, ParsedDraft, Quadrant, Task } from "@detter/shared";
-import { captureInbox } from "@/db/repo";
+import { executeCommand } from "@/commands/executor";
 import { createTaskFromInbox } from "@/features/inbox/task-factory";
 
 /**
@@ -8,6 +8,9 @@ import { createTaskFromInbox } from "@/features/inbox/task-factory";
  * 关键顺序（任务书 §3.3）：**先写收件箱，再做任何其它事**。
  * 收件箱那条是「不丢」的底线；即使后面建任务失败，原文也已经在盒子里，
  * 用户下次打开收件箱还能看到它，而不是收到一个「保存失败」然后什么都找不到。
+ *
+ * 收件箱写入走 `capture.add` 命令（与 MCP 的 capture 工具同一条实现）：
+ * 离线时客户端自己解析，联网后由 outbox 推给服务端，不会出现两套解析结果。
  */
 
 export interface SaveCaptureInput {
@@ -29,7 +32,15 @@ export async function saveCapture({
   source = "hotkey",
   commitQuadrant = null,
 }: SaveCaptureInput): Promise<SaveCaptureResult> {
-  const item = await captureInbox({ rawText, parsed, source });
+  const captured = await executeCommand("capture.add", {
+    text: rawText,
+    source,
+    // 离线时已解析过的草稿一并传入：命令不再重新解析，保证与预览完全一致
+    draft: parsed,
+  });
+  const inboxRow = captured.rows.find((row) => row.entity === "inbox");
+  if (!inboxRow) throw new Error("捕获命令没有产出收件箱条目");
+  const item = inboxRow.payload as unknown as InboxItem;
 
   if (!commitQuadrant) return { item, task: null };
 

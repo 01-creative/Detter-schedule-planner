@@ -818,7 +818,11 @@ function similarity(a: string, b: string): number {
   return shared / Math.max(left.size, right.size);
 }
 
-function suggestGoals(draft: ParsedDraft, goals: Array<{ id: string; title: string }>): CaptureSuggestion[] {
+/** MCP capture 工具与 REST /capture 共用的「可能关联的目标」推荐。 */
+export function suggestGoals(
+  draft: ParsedDraft,
+  goals: Array<{ id: string; title: string }>,
+): CaptureSuggestion[] {
   if (goals.length === 0) return [];
   if (draft.goalId) {
     const hit = goals.find((goal) => goal.id === draft.goalId);
@@ -830,6 +834,24 @@ function suggestGoals(draft: ParsedDraft, goals: Array<{ id: string; title: stri
     .filter((item) => item.score >= 0.2)
     .sort((a, b) => b.score - a.score)
     .slice(0, 5);
+}
+
+/**
+ * 参与解析匹配的目标：存活、未归档、未结束。
+ * capture.add 命令用同一套过滤条件（快照里再过滤一次），因此两侧看到的目标集合一致。
+ */
+export async function readActiveGoals(
+  db: Db,
+  userId: string,
+): Promise<Array<{ id: string; title: string }>> {
+  const goalRows = await db.all<PayloadRow>(
+    "SELECT payload FROM goals WHERE user_id = ? AND deleted_at IS NULL AND status = 'active' LIMIT 200",
+    [userId],
+  );
+  return goalRows
+    .map(parsePayload)
+    .map((goal) => ({ id: asString(goal.id), title: asString(goal.title) }))
+    .filter((goal) => goal.id.length > 0 && goal.title.length > 0);
 }
 
 /**
@@ -846,14 +868,7 @@ export async function captureToInbox(
   const text = input.text.trim();
   if (text.length === 0) throw ApiError.validation("text 不能为空");
 
-  const goalRows = await db.all<PayloadRow>(
-    "SELECT payload FROM goals WHERE user_id = ? AND deleted_at IS NULL AND status = 'active' LIMIT 200",
-    [userId],
-  );
-  const goals = goalRows
-    .map(parsePayload)
-    .map((goal) => ({ id: asString(goal.id), title: asString(goal.title) }))
-    .filter((goal) => goal.id.length > 0 && goal.title.length > 0);
+  const goals = await readActiveGoals(db, userId);
 
   const draft = parseQuickCapture(text, { now: input.now, goals });
   const item = await createEntity(db, "inbox", userId, {

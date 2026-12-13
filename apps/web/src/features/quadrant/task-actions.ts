@@ -1,6 +1,7 @@
 import { uuidv7 } from "@detter/shared";
-import type { Quadrant, Task, TaskInput, TaskSource } from "@detter/shared";
-import { deleteEntity, saveEntity } from "@/db/repo";
+import { CommandError, type Quadrant, type Task, type TaskInput, type TaskSource } from "@detter/shared";
+import { executeCommand, type ClientCommandResult } from "@/commands/executor";
+import { saveEntity } from "@/db/repo";
 import {
   DEFAULT_PLANE_POSITION,
   quadrantFromPosition,
@@ -11,21 +12,19 @@ import {
 /**
  * 四象限里所有任务写操作的唯一入口。
  *
- * 铁律：组件里不出现 `db.tasks.put(...)`。这里统一走 `@/db/repo`，
- * 由它补齐 schema 默认值、维护 updatedAt/rev，并在同一个事务里追加 outbox。
+ * 铁律：组件里不出现 `db.tasks.put(...)`，也不直接拼数据库写入。
+ * 从 P1 起，写操作统一走命令层（`@detter/shared/commands` + `@/commands/executor`）：
+ * 同一套规则（坐标推象限、完成时间、软删除）在网页与 MCP 之间只有一份实现。
  *
  * 坐标语义：posX/posY 是全平面坐标（x = 紧急度，y = 纵向屏幕位置）。
- * `quadrant` 仍然写库，但**保存时由坐标推导**——任何写入坐标的路径都经过 patchTask，
+ * `quadrant` 仍然写库，但**由坐标推导**——任何写入坐标的路径都经过同一条命令，
  * 因此不会出现「坐标在 Q1、quadrant 还写着 Q2」的漂移。
  */
 
-function toRow(task: Task | TaskInput): Record<string, unknown> {
-  return { ...task } as unknown as Record<string, unknown>;
-}
-
-async function writeTask(task: Task | TaskInput): Promise<Task> {
-  const row = await saveEntity("task", toRow(task));
-  return row as unknown as Task;
+function taskFrom(result: ClientCommandResult): Task {
+  const row = result.rows.find((item) => item.entity === "task");
+  if (!row) throw new Error("命令没有产出任务");
+  return row.payload as unknown as Task;
 }
 
 function clamp01(value: number): number {
@@ -48,6 +47,12 @@ export interface NewTaskInput {
   sortIndex?: number;
 }
 
+/**
+ * 新建任务的输入（纯函数，供预览与单测使用）。
+ *
+ * 坐标 → 象限的换算与命令层共用 `@detter/shared/quadrant`，因此这里算出来的
+ * quadrant 与真正落库时的值一定一致。
+ */
 export function buildTaskInput(input: NewTaskInput, now: number = Date.now()): TaskInput {
   const posX = clamp01(input.posX ?? DEFAULT_PLANE_POSITION.x);
   const posY = clamp01(input.posY ?? DEFAULT_PLANE_POSITION.y);
@@ -72,29 +77,24 @@ export function buildTaskInput(input: NewTaskInput, now: number = Date.now()): T
   };
 }
 
-export function createTask(input: NewTaskInput): Promise<Task> {
-  return writeTask(buildTaskInput(input));
+export async function createTask(input: NewTaskInput): Promise<Task> {
+  const result = await executeCommand("task.create", buildTaskInput(input));
+  return taskFrom(result);
 }
 
 /**
- * 所有 patch 的统一出口：只要动了任一坐标，就顺手把 quadrant 推导成新值。
+ * 所有 patch 的统一出口：坐标与象限的联动由 `task.update` 命令负责。
  * 这样详情面板改象限、拖拽落点、精确坐标三个入口共用同一条不变量。
  */
-export function patchTask(task: Task, patch: Partial<Task>): Promise<Task> {
-  const next = { ...task, ...patch };
-  if (patch.posX !== undefined || patch.posY !== undefined) {
-    next.posX = clamp01(next.posX);
-    next.posY = clamp01(next.posY);
-    next.quadrant = quadrantFromPosition(next.posX, next.posY);
-  }
-  return writeTask(next);
+export async function patchTask(task: Task, patch: Partial<Task>): Promise<Task> {
+  const result = await executeCommand("task.update", { id: task.id, ...patch });
+  return taskFrom(result);
 }
 
-export function setTaskDone(task: Task, done: boolean): Promise<Task> {
-  return patchTask(task, {
-    status: done ? "done" : "todo",
-    completedAt: done ? Date.now() : null,
-  });
+export async function setTaskDone(task: Task, done: boolean): Promise<Task> {
+  const result = await executeCommand("task.complete", { id: task.id, done });
+  // 幂等：已经是目标状态时命令不写库，直接返回原任务
+  return result.rows.length > 0 ? taskFrom(result) : { ...task, status: done ? "done" : "todo" };
 }
 
 export function toggleTaskDone(task: Task): Promise<Task> {
@@ -102,7 +102,7 @@ export function toggleTaskDone(task: Task): Promise<Task> {
 }
 
 /** 把任务放进指定象限，保留它在原象限里的相对位置。 */
-export function moveTask(
+export async function moveTask(
   task: Task,
   quadrant: Quadrant,
   patch: Partial<Task> = {},
@@ -110,18 +110,24 @@ export function moveTask(
   if (patch.posX !== undefined || patch.posY !== undefined) {
     return patchTask(task, { ...patch, manualQuadrant: true });
   }
-  const point = resolveTaskPoint(task);
-  const next = relocateToQuadrant(point.x, point.y, quadrant);
-  return patchTask(task, { ...patch, posX: next.x, posY: next.y, manualQuadrant: true });
+  const extra = Object.keys(patch).length > 0;
+  if (extra) {
+    // 同时改别的字段时走 update：坐标换算仍由同一条命令规则完成
+    const point = resolveTaskPoint(task);
+    const next = relocateToQuadrant(point.x, point.y, quadrant);
+    return patchTask(task, { ...patch, posX: next.x, posY: next.y, manualQuadrant: true });
+  }
+  const result = await executeCommand("task.move", { id: task.id, quadrant });
+  return taskFrom(result);
 }
 
-/** 拖拽落点：坐标即事实，象限由 patchTask 推导。 */
+/** 拖拽落点：坐标即事实，象限由命令推导。 */
 export function placeTask(task: Task, posX: number, posY: number): Promise<Task> {
-  return patchTask(task, {
+  return executeCommand("task.move", {
+    id: task.id,
     posX: clamp01(posX),
     posY: clamp01(posY),
-    manualQuadrant: true,
-  });
+  }).then(taskFrom);
 }
 
 export function setTaskPosition(task: Task, posX: number, posY: number): Promise<Task> {
@@ -132,11 +138,23 @@ export function setTaskGoal(task: Task, goalId: string | null): Promise<Task> {
   return patchTask(task, { goalId });
 }
 
-/** 软删除：仓储写墓碑，UI 立刻移除；撤销时用同一份快照按原 id 写回。 */
-export function removeTask(task: Task): Promise<boolean> {
-  return deleteEntity("task", task.id);
+/**
+ * 软删除：命令写墓碑，UI 立刻移除。
+ * 撤销时用同一份快照按原 id 写回（restoreTask 仍是旧路径，见报告「未迁移清单」）。
+ */
+export async function removeTask(task: Task): Promise<boolean> {
+  try {
+    const result = await executeCommand("task.delete", { id: task.id });
+    return result.rows.length > 0;
+  } catch (error) {
+    // 任务可能已经被同步下来的墓碑删掉了：删除是幂等的，不把「本来就没有」当失败
+    if (error instanceof CommandError && error.code === "not_found") return false;
+    throw error;
+  }
 }
 
 export function restoreTask(task: Task): Promise<Task> {
-  return writeTask({ ...task, deletedAt: null });
+  return saveEntity("task", { ...task, deletedAt: null } as unknown as Record<string, unknown>).then(
+    (row) => row as unknown as Task,
+  );
 }

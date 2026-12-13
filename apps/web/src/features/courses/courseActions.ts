@@ -15,6 +15,7 @@ import {
 } from "@detter/shared";
 import { db } from "@/db";
 import { deleteEntity, saveEntity } from "@/db/repo";
+import { executeCommand } from "@/commands/executor";
 
 /**
  * 课程的写操作。
@@ -153,9 +154,15 @@ async function updateTaskFromDraft(
   return taskId;
 }
 
-/** 新建考核项：先写考核项拿到 id，再建 Task，最后把 taskId 回填。 */
+/**
+ * 新建考核项 + 它对应的日程任务。
+ *
+ * P1 起走 `course.addAssessment` 命令：考核项与 Task 在同一个事务里落库，
+ * assessment.taskId 一次写对（不再有「先写考核项、再建任务、再回填」三步），
+ * 与 MCP 的 add_assessment 工具是同一份实现。
+ */
 export async function addAssessment(course: Course, draft: AssessmentDraft): Promise<Assessment> {
-  const created = await saveEntity("assessment", {
+  const result = await executeCommand("course.addAssessment", {
     courseId: course.id,
     title: draft.title.trim(),
     kind: draft.kind,
@@ -165,12 +172,11 @@ export async function addAssessment(course: Course, draft: AssessmentDraft): Pro
     note: draft.note.trim(),
     status: draft.status,
     score: draft.score,
-    taskId: null,
+    taskSource: "manual",
   });
-  const assessment = created as unknown as Assessment;
-  const task = await saveEntity("task", { ...assessmentTaskDraft(course, assessment, { source: "manual" }) });
-  const linked = await saveEntity("assessment", { ...assessment, taskId: String(task.id) });
-  return linked as unknown as Assessment;
+  const row = result.rows.find((entry) => entry.entity === "assessment");
+  if (!row) throw new Error("命令没有产出考核项");
+  return row.payload as unknown as Assessment;
 }
 
 /** 编辑考核项，并把改动同步到已有关联的 Task（标题/日期/备注）。 */

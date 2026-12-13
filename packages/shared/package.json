@@ -6,6 +6,7 @@
   "description": "Detter 领域模型、同步协议与纯函数工具（前后端共享，禁止引入 DOM/网络依赖）",
   "exports": {
     ".": "./src/index.ts",
+    "./commands": "./src/commands/index.ts",
     "./entities": "./src/entities.ts",
     "./sync": "./src/sync.ts",
     "./nlp": "./src/nlp.ts",

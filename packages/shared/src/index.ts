@@ -5,6 +5,7 @@
  * 不允许出现 DOM、fetch、IndexedDB、process.env 等环境依赖。
  */
 export * from "./api.ts";
+export * from "./commands/index.ts";
 export * from "./courses.ts";
 export * from "./entities.ts";
 export * from "./ids.ts";

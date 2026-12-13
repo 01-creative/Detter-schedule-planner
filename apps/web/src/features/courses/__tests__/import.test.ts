@@ -3,6 +3,7 @@ import path from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { buildTimetablePlan, parseTimetableHtml, type Course } from "@detter/shared";
 import { db } from "@/db";
+import { saveEntity } from "@/db/repo";
 import {
   addAssessment,
   addAssignment,
@@ -88,6 +89,9 @@ describe("课表导入", () => {
     await importTimetablePlan(plan());
     const course = (await alive(db.courses.toArray()))[0] as Course;
     const withGoal = { ...course, goalId: "goal-1" };
+    // 命令以库里的课程为唯一事实（UI 拿到的 course 本来就是 liveQuery 的实时行），
+    // 所以先把 goalId 落库，再建考核项。
+    await saveEntity("course", withGoal);
 
     const assessment = await addAssessment(withGoal, {
       title: "大作业",

@@ -1,5 +1,12 @@
-import type { InboxItem, ParsedDraft, Quadrant, Task } from "@detter/shared";
-import { markInboxTriaged, saveEntity } from "@/db/repo";
+import {
+  buildTriageTaskData,
+  type InboxItem,
+  type ParsedDraft,
+  type Quadrant,
+  type Task,
+  type TriagePatch,
+} from "@detter/shared";
+import { executeCommand } from "@/commands/executor";
 import { REMINDER_DEFAULT_OFFSET_KEY, readSetting } from "@/lib/settings";
 
 /**
@@ -8,57 +15,21 @@ import { REMINDER_DEFAULT_OFFSET_KEY, readSetting } from "@/lib/settings";
  * 这是收件箱分诊的唯一出口，捕获面板的「保存为 Q1」也走它 —— 两处必须产出完全
  * 一样的任务字段，否则同一句话从不同入口进来会得到不同结果，用户会困惑。
  *
- * 注意所有写入都经过 @/db/repo（自动维护 rev / deviceId / outbox），这里不碰 db。
+ * P1 起真正落库的是 `inbox.triage` 命令（`@detter/shared/commands/capture`）：
+ * 任务字段映射（含「原文与标题不同时把原文留在备注里」）在 shared 里只有一份，
+ * 网页与 MCP 分诊出来的任务因此必然一致。
  */
 
-export interface TaskPatch {
-  title?: string;
-  notes?: string;
-  quadrant?: Quadrant;
-  /** 用户显式改了象限：锁定象限，之后不再由重要/紧急推导 */
-  manualQuadrant?: boolean;
-  startAt?: number | null;
-  endAt?: number | null;
-  allDay?: boolean;
-  dueAt?: number | null;
-  durationMin?: number | null;
-  location?: string;
-  tags?: string[];
-  goalId?: string | null;
-  rrule?: string | null;
-  /** 覆盖「新任务默认提前量」；不传则按设置里的默认值 */
-  remindOffsetMin?: number | null;
-}
+/** 分诊时可覆盖的字段（与命令层的 TriagePatch 同构）。 */
+export type TaskPatch = TriagePatch;
 
-/** 解析结果 + 用户修正 → repo.saveEntity("task") 的 payload。纯函数，便于单测。 */
+/** 解析结果 + 用户修正 → 任务字段。纯函数，预览与落库共用同一份映射。 */
 export function buildTaskPayload(
   parsed: ParsedDraft | null,
   rawText: string,
   patch: TaskPatch = {},
 ): Record<string, unknown> {
-  const title = (patch.title ?? parsed?.title ?? rawText).trim() || rawText.trim() || "未命名的记录";
-  const raw = rawText.trim();
-
-  return {
-    title,
-    // 原文和标题不一致时把原文留在备注里：分诊之后仍然找得到「我原来是怎么写的」
-    notes: patch.notes ?? (raw && raw !== title ? raw : ""),
-    kind: "task",
-    status: "todo",
-    quadrant: patch.quadrant ?? parsed?.quadrantGuess ?? 2,
-    manualQuadrant: patch.manualQuadrant ?? false,
-    startAt: patch.startAt !== undefined ? patch.startAt : (parsed?.startAt ?? null),
-    endAt: patch.endAt !== undefined ? patch.endAt : (parsed?.endAt ?? null),
-    allDay: patch.allDay ?? parsed?.allDay ?? false,
-    dueAt: patch.dueAt !== undefined ? patch.dueAt : (parsed?.dueAt ?? null),
-    location: patch.location ?? parsed?.location ?? "",
-    tags: patch.tags ?? parsed?.tags ?? [],
-    estimateMin:
-      patch.durationMin !== undefined ? patch.durationMin : (parsed?.durationMin ?? null),
-    goalId: patch.goalId !== undefined ? patch.goalId : (parsed?.goalId ?? null),
-    rrule: patch.rrule !== undefined ? patch.rrule : (parsed?.rrule ?? null),
-    source: "capture" as const,
-  };
+  return buildTriageTaskData(parsed, rawText, patch);
 }
 
 export interface CreateTaskInput {
@@ -70,29 +41,36 @@ export interface CreateTaskInput {
 
 /**
  * 建任务并把收件箱条目标记为已分诊。
- * 顺序必须是「先建任务、再标记」：反过来的话标记成功而建任务失败，这条记录就消失在待整理列表里了。
+ *
+ * 顺序必须是「先建任务、再标记」：反过来的话标记成功而建任务失败，这条记录就消失在
+ * 待整理列表里了。命令层把这两步放在同一个事务里，比原来的两次 saveEntity 更严格。
  */
-export async function createTaskFromInbox({ item, quadrant, patch = {} }: CreateTaskInput): Promise<Task> {
-  const payload = buildTaskPayload(item.parsed, item.rawText, {
-    quadrant: quadrant ?? item.parsed?.quadrantGuess ?? 2,
-    ...patch,
-  });
+export async function createTaskFromInbox({
+  item,
+  quadrant,
+  patch = {},
+}: CreateTaskInput): Promise<Task> {
+  const triagePatch: TaskPatch = { ...patch };
+  // 显式指定的象限就是人工决定（命令会顺带锁定 manualQuadrant）
+  if (quadrant !== undefined) triagePatch.quadrant = quadrant;
 
   /**
    * 「新任务默认提前多少分钟提醒」存在设置里（提醒区块改的就是它）。
-   * 这里补上 `remindOffsets`，否则从收件箱建出来的任务永远按 0 分钟（准点）提醒，
+   * 这里补上 `remindOffsetMin`，否则从收件箱建出来的任务永远按 0 分钟（准点）提醒，
    * 用户在设置里改的那个值就成了摆设。
    */
-  const hasTime = payload.startAt != null || payload.dueAt != null;
-  if (hasTime && patch.remindOffsetMin === undefined) {
+  const hasTime =
+    (triagePatch.startAt ?? item.parsed?.startAt ?? null) !== null ||
+    (triagePatch.dueAt ?? item.parsed?.dueAt ?? null) !== null;
+  if (hasTime && triagePatch.remindOffsetMin === undefined) {
     const fallback = await readSetting<number>(REMINDER_DEFAULT_OFFSET_KEY);
     if (typeof fallback === "number" && Number.isFinite(fallback) && fallback >= 0) {
-      payload.remindOffsets = [fallback];
+      triagePatch.remindOffsetMin = fallback;
     }
   }
 
-  const row = await saveEntity("task", payload);
-  const task = row as unknown as Task;
-  await markInboxTriaged(item.id, task.id);
-  return task;
+  const result = await executeCommand("inbox.triage", { id: item.id, patch: triagePatch });
+  const row = result.rows.find((entry) => entry.entity === "task");
+  if (!row) throw new Error("分诊命令没有产出任务");
+  return row.payload as unknown as Task;
 }

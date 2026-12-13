@@ -15,16 +15,22 @@ import {
   startOfWeek,
 } from "@detter/shared";
 import type { ApiScope, McpToolName } from "@detter/shared";
+import { CommandError } from "@detter/shared";
 import { ZodError } from "zod";
 import type { Db } from "../db/types";
 import { ApiError } from "../lib/errors";
 import { uuidv7 } from "../lib/ids";
 import { hasScope } from "../auth/middleware";
-import { createEntity, listPayloads, readPayload, softDeleteEntity, updateEntity } from "../repo/crud";
+import {
+  createEntity,
+  listPayloads,
+  readPayload,
+  updateEntity,
+} from "../repo/crud";
+import { createdEntity, executeCommand as runCommand, findRow } from "../commands/executor";
 import {
   coursePlan,
   courseSummaries,
-  createAssessment,
   createAssignment,
   ensureCourse,
   findCourseByName,
@@ -35,9 +41,10 @@ import {
 } from "./courses";
 import {
   buildContextPack,
-  captureToInbox,
+  readActiveGoals,
   resolveDayEnd,
   resolveDayStart,
+  suggestGoals,
   summarizeKpis,
 } from "./context";
 import type { CaptureResult } from "./context";
@@ -228,9 +235,20 @@ function asRecordId(payload: unknown): string | null {
   return typeof id === "string" ? id : null;
 }
 
-/** 把任意异常收敛成 JSON-RPC 错误：业务错误 -32000，参数错误 -32602，其余 -32603。 */
+/**
+ * 把任意异常收敛成 JSON-RPC 错误：业务错误 -32000，参数错误 -32602，其余 -32603。
+ *
+ * 命令层的错误也在这里翻译一次：MCP 工具不再自己判断「该报哪个码」。
+ */
 export function toRpcError(error: unknown): McpRpcError {
   if (error instanceof McpRpcError) return error;
+  if (error instanceof CommandError) {
+    // 入参/字段级错误是「调用方参数错」；业务状态问题按服务端错误返回（与改造前一致）
+    if (error.code === "validation_error" || error.code === "unknown_command") {
+      return invalidParams(error.message);
+    }
+    return new McpRpcError(JSON_RPC_ERRORS.SERVER, error.message);
+  }
   if (error instanceof ApiError) {
     if (error.code === "validation_error") return invalidParams(error.message);
     return new McpRpcError(JSON_RPC_ERRORS.SERVER, error.message);
@@ -299,6 +317,16 @@ async function recordAudit(
 
 const MAX_LIST = 200;
 
+/**
+ * MCP 工具 → 命令执行器的唯一桥梁。
+ *
+ * deviceId 传空串：MCP 写入的 deviceId 一直如此（REST 同理），
+ * 同步协议里 deviceId 只用于 LWW 的并列判定，空串是「机器写入」的既有约定。
+ */
+function commandContext(ctx: McpCallContext) {
+  return { db: ctx.db, userId: ctx.userId, deviceId: "", now: ctx.now };
+}
+
 async function handleListTasks(ctx: McpCallContext, args: JsonObject): Promise<ToolOutcome> {
   const query: Record<string, string | undefined> = {};
   const status = optionalEnumArg(args, "status", TASK_STATUSES);
@@ -326,13 +354,11 @@ async function handleGetTask(ctx: McpCallContext, args: JsonObject): Promise<Too
 
 async function handleCreateTask(ctx: McpCallContext, args: JsonObject): Promise<ToolOutcome> {
   const title = requireStringArg(args, "title", 500);
-  const input: JsonObject = { title, source: "ai", deviceId: "" };
+  // 参数映射（args → 命令输入）留在工具里；业务规则（象限、完成时间、软删除）在命令里。
+  const input: JsonObject = { title, source: "ai" };
 
   const quadrant = optionalIntArg(args, "quadrant", 1, 4);
-  if (quadrant !== undefined) {
-    input.quadrant = quadrant;
-    input.manualQuadrant = true;
-  }
+  if (quadrant !== undefined) input.quadrant = quadrant;
   for (const key of ["startAt", "endAt", "dueAt"] as const) {
     const value = optionalNumberArg(args, key);
     if (value !== undefined) input[key] = value;
@@ -352,11 +378,9 @@ async function handleCreateTask(ctx: McpCallContext, args: JsonObject): Promise<
   const allDay = optionalBooleanArg(args, "allDay");
   if (allDay !== undefined) input.allDay = allDay;
 
-  const task = await createEntity(ctx.db, "task", ctx.userId, {
-    input,
-    deviceId: "",
-    now: ctx.now,
-  });
+  const result = await runCommand(commandContext(ctx), "task.create", input);
+  const task = findRow(result, "task")?.payload;
+  if (!task) throw new Error("task.create 没有产出任务");
   return {
     data: task,
     audit: { entity: "task", entityId: asRecordId(task), extra: { title } },
@@ -376,6 +400,7 @@ async function handleUpdateTask(ctx: McpCallContext, args: JsonObject): Promise<
   const quadrant = optionalIntArg(args, "quadrant", 1, 4);
   if (quadrant !== undefined) {
     patch.quadrant = quadrant;
+    // 显式给象限 = 人工决定，之后不再由坐标推导
     patch.manualQuadrant = true;
   }
   for (const key of ["startAt", "endAt", "dueAt"] as const) {
@@ -394,37 +419,30 @@ async function handleUpdateTask(ctx: McpCallContext, args: JsonObject): Promise<
   if (Object.keys(patch).length === 0) {
     throw invalidParams("update_task 至少要提供一个要修改的字段");
   }
-  if (status === "done" && patch.completedAt === undefined) patch.completedAt = ctx.now;
 
-  const task = await updateEntity(ctx.db, "task", ctx.userId, id, patch, ctx.now);
+  const result = await runCommand(commandContext(ctx), "task.update", { id, ...patch });
+  const task = findRow(result, "task")?.payload;
   if (!task) throw ApiError.notFound("任务不存在");
   return { data: task, audit: { entity: "task", entityId: id } };
 }
 
 async function handleCompleteTask(ctx: McpCallContext, args: JsonObject): Promise<ToolOutcome> {
   const id = requireStringArg(args, "id", 200);
-  const current = await readPayload(ctx.db, "task", ctx.userId, id);
-  if (!current) throw ApiError.notFound("任务不存在");
-  if (current.status === "done") {
-    return { data: current, audit: { entity: "task", entityId: id } };
-  }
-  const task = await updateEntity(
-    ctx.db,
-    "task",
-    ctx.userId,
-    id,
-    { status: "done", completedAt: ctx.now },
-    ctx.now,
-  );
+  const result = await runCommand(commandContext(ctx), "task.complete", { id });
+  // 已经完成时命令不写库（幂等），这里补读一次当前版本
+  const task = findRow(result, "task")?.payload ?? (await readPayload(ctx.db, "task", ctx.userId, id));
   if (!task) throw ApiError.notFound("任务不存在");
   return { data: task, audit: { entity: "task", entityId: id } };
 }
 
 async function handleDeleteTask(ctx: McpCallContext, args: JsonObject): Promise<ToolOutcome> {
   const id = requireStringArg(args, "id", 200);
-  const task = await softDeleteEntity(ctx.db, "task", ctx.userId, id, ctx.now);
-  if (!task) throw ApiError.notFound("任务不存在");
-  return { data: { id, deletedAt: task.deletedAt ?? ctx.now }, audit: { entity: "task", entityId: id } };
+  const result = await runCommand(commandContext(ctx), "task.delete", { id });
+  const task = findRow(result, "task")?.payload;
+  return {
+    data: { id, deletedAt: task?.deletedAt ?? ctx.now },
+    audit: { entity: "task", entityId: id },
+  };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -510,17 +528,21 @@ async function handleUpdateGoal(ctx: McpCallContext, args: JsonObject): Promise<
 
 async function handleCapture(ctx: McpCallContext, args: JsonObject): Promise<ToolOutcome> {
   const text = requireStringArg(args, "text", 4000);
-  const result: CaptureResult = await captureToInbox(ctx.db, ctx.userId, {
-    text,
-    source: "ai",
-    now: ctx.now,
-  });
+  // 捕获走 capture.add 命令（与网页 /capture 同一条实现），这里只负责补「可能关联的目标」建议
+  const result = await runCommand(commandContext(ctx), "capture.add", { text, source: "ai" });
+  const inbox = findRow(result, "inbox")?.payload;
+  if (!inbox) throw new Error("capture.add 没有产出收件箱条目");
+
+  const goals = await readActiveGoals(ctx.db, ctx.userId);
+  const draft = (inbox.parsed ?? {}) as CaptureResult["draft"];
+  const suggestions = suggestGoals(draft, goals);
+
   return {
-    data: result,
+    data: { inboxId: String(inbox.id), draft, suggestions },
     audit: {
       entity: "inbox",
-      entityId: result.inboxId,
-      extra: { suggestions: result.suggestions.length },
+      entityId: String(inbox.id),
+      extra: { suggestions: suggestions.length },
     },
   };
 }
@@ -536,57 +558,36 @@ async function handleListInbox(ctx: McpCallContext, args: JsonObject): Promise<T
 
 async function handleTriageInbox(ctx: McpCallContext, args: JsonObject): Promise<ToolOutcome> {
   const id = requireStringArg(args, "id", 200);
-  const item = await readPayload(ctx.db, "inbox", ctx.userId, id);
-  if (!item) throw ApiError.notFound("收件箱条目不存在");
-  if (item.status === "triaged") throw new McpRpcError(JSON_RPC_ERRORS.SERVER, "该条目已经分诊过");
-
   const patch = hasArg(args, "patch") ? requireRecordArg(args, "patch") : {};
-  const draft =
-    typeof item.parsed === "object" && item.parsed !== null ? (item.parsed as JsonObject) : {};
 
-  const pickNullableString = (key: string, fallback: unknown): string | null => {
-    const value = optionalStringArg(patch, key, 20_000);
-    if (value !== undefined) return value;
-    return typeof fallback === "string" ? fallback : null;
-  };
-  const pickNullableNumber = (key: string, fallback: unknown): number | null => {
+  // 只做参数映射：默认值（标题回落到原文、象限回落到解析结果…）全在命令里，
+  // 与网页的分诊面板共用同一份规则。
+  const triagePatch: JsonObject = {};
+  const title = optionalStringArg(patch, "title", 500);
+  if (title !== undefined) triagePatch.title = title;
+  const notes = optionalStringArg(patch, "notes", 20_000);
+  if (notes !== undefined) triagePatch.notes = notes;
+  const quadrant = optionalIntArg(patch, "quadrant", 1, 4);
+  if (quadrant !== undefined) triagePatch.quadrant = quadrant;
+  for (const key of ["startAt", "endAt", "dueAt"] as const) {
     const value = optionalNumberArg(patch, key);
-    if (value !== undefined) return value;
-    return typeof fallback === "number" && Number.isFinite(fallback) ? fallback : null;
-  };
+    if (value !== undefined) triagePatch[key] = value;
+  }
+  const allDay = optionalBooleanArg(patch, "allDay");
+  if (allDay !== undefined) triagePatch.allDay = allDay;
+  const tags = optionalStringArrayArg(patch, "tags");
+  if (tags !== undefined) triagePatch.tags = tags;
+  const goalId = optionalStringArg(patch, "goalId", 200);
+  if (goalId !== undefined) triagePatch.goalId = goalId;
+  const location = optionalStringArg(patch, "location", 200);
+  if (location !== undefined) triagePatch.location = location;
 
-  const title =
-    (optionalStringArg(patch, "title", 500) ?? "").length > 0
-      ? (optionalStringArg(patch, "title", 500) as string)
-      : typeof draft.title === "string" && draft.title.length > 0
-        ? draft.title
-        : String(item.rawText ?? "未命名");
-
-  const quadrant =
-    optionalIntArg(patch, "quadrant", 1, 4) ??
-    (typeof draft.quadrantGuess === "number" ? Math.min(4, Math.max(1, Math.trunc(draft.quadrantGuess))) : 2);
-
-  const taskInput: JsonObject = {
-    title,
-    notes: pickNullableString("notes", draft.notes) ?? "",
-    startAt: pickNullableNumber("startAt", draft.startAt),
-    endAt: pickNullableNumber("endAt", draft.endAt),
-    dueAt: pickNullableNumber("dueAt", draft.dueAt),
-    allDay: optionalBooleanArg(patch, "allDay") ?? draft.allDay === true,
-    quadrant,
-    manualQuadrant: true,
-    tags: optionalStringArrayArg(patch, "tags") ?? (Array.isArray(draft.tags) ? draft.tags : []),
-    goalId: pickNullableString("goalId", draft.goalId),
-    source: "capture",
-    deviceId: "",
-  };
-
-  const task = await createEntity(ctx.db, "task", ctx.userId, {
-    input: taskInput,
-    deviceId: "",
-    now: ctx.now,
+  const result = await runCommand(commandContext(ctx), "inbox.triage", {
+    id,
+    patch: triagePatch,
   });
-  await updateEntity(ctx.db, "inbox", ctx.userId, id, { status: "triaged", taskId: task.id }, ctx.now);
+  const task = findRow(result, "task")?.payload;
+  if (!task) throw new Error("inbox.triage 没有产出任务");
 
   return {
     data: { inboxId: id, task },
@@ -904,37 +905,54 @@ async function handleUpdateCourse(ctx: McpCallContext, args: JsonObject): Promis
 async function handleAddAssessment(ctx: McpCallContext, args: JsonObject): Promise<ToolOutcome> {
   const title = requireStringArg(args, "title", 200);
   const { courseId, courseName } = courseRefArgs(args);
+  // AI 的宽松格式（"30%" / "2026-12-01"）在工具边界解析；命令只接受归一化后的值
   const { weight, dueAt } = normalizeAssessmentArgs({ weight: args.weight, date: args.date });
-
-  const ensured = await ensureCourse(courseServiceContext(ctx), {
-    courseId,
-    courseName,
-    weeklyHomework: false,
-  });
-
   const kind = optionalEnumArg(args, "kind", ASSESSMENT_KINDS);
   const status = optionalEnumArg(args, "status", ASSESSMENT_STATUSES);
   const note = optionalStringArg(args, "note", 4000) ?? "";
 
-  const { assessment, task } = await createAssessment(
-    courseServiceContext(ctx),
-    ensured.course,
-    { title, weight, dueAt: dueAt ?? null, kind, status, note },
-    { source: "ai" },
-  );
+  const result = await runCommand(commandContext(ctx), "course.addAssessment", {
+    courseId,
+    courseName,
+    title,
+    dueAt: dueAt ?? null,
+    note,
+    taskSource: "ai",
+    // 自动建课时不开「每周有作业」：避免全站横幅喊「N 门课还没记作业」
+    courseDefaults: { weeklyHomework: false },
+    ...(kind ? { kind } : {}),
+    ...(status ? { status } : {}),
+    ...(weight === undefined ? {} : { weight }),
+  });
+
+  const assessment = findRow(result, "assessment")?.payload;
+  const task = findRow(result, "task")?.payload;
+  if (!assessment || !task) throw new Error("course.addAssessment 产出不完整");
+
+  // 课程可能是复用的（plan 里没有 course.create），此时课程 id 以考核项上的 courseId 为准
+  const courseIdFinal = String(assessment.courseId);
+  const created = createdEntity(result, "course") !== null;
+  const courseRow =
+    findRow(result, "course")?.payload ??
+    (await readPayload(ctx.db, "course", ctx.userId, courseIdFinal));
 
   return {
     data: {
-      course: { id: ensured.course.id, name: ensured.course.name, created: ensured.created },
+      course: {
+        id: courseIdFinal,
+        name: String(courseRow?.name ?? ""),
+        // 课程是这条命令顺带建的（plan 里有 course.create）才算 created
+        created,
+      },
       assessment,
       task: { id: task.id, title: task.title, dueAt: task.dueAt, startAt: task.startAt },
       /** 课程当前的权重合计，AI 可以据此提醒用户「已经 110% 了」 */
-      weight: (await coursePlan(courseServiceContext(ctx), ensured.course.id)).weight,
+      weight: (await coursePlan(courseServiceContext(ctx), courseIdFinal)).weight,
     },
     audit: {
       entity: "assessment",
-      entityId: assessment.id,
-      extra: { courseId: ensured.course.id, title, weight: assessment.weight },
+      entityId: String(assessment.id),
+      extra: { courseId: courseIdFinal, title, weight: assessment.weight },
     },
   };
 }

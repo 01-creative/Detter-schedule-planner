@@ -27,8 +27,15 @@ cd apps/api
 npx wrangler login
 npx wrangler d1 create detter
 # 把输出里的 database_id 填进 wrangler.toml
-npx wrangler d1 execute detter --remote --file=./migrations/0001_init.sql
+
+# 迁移必须按序号全部执行，不能只跑 0001：
+# 0002 提醒、0003 课程、0004 命令副作用表，少一个对应功能会在运行时报「表不存在」。
+npx wrangler d1 migrations apply detter --remote
 ```
+
+> **顺序要求（重要）**：先 `migrations apply`，再 `wrangler deploy`。
+> `wrangler deploy --dry-run` 不会校验表是否存在，所以本地"试跑通过"不代表线上能跑。
+> 代码回滚时同理：只回滚 Worker 不动数据库是安全的，反向不一定。
 
 ### 3. 配密钥
 

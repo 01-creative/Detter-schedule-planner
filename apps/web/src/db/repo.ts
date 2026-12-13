@@ -66,13 +66,17 @@ const writeListeners = new Set<WriteListener>();
 /**
  * 同步客户端通过它感知「有本地写入」，从而排一次防抖推送。
  * 反向依赖（repo → sync）会形成循环 import，这里用订阅把方向掰直。
+ *
+ * 命令执行器（commands/executor.ts）在事务提交后也调用它，
+ * 保证「走命令」和「走 repo」对同步客户端是同一个信号。
  */
 export function onLocalWrite(listener: WriteListener): () => void {
   writeListeners.add(listener);
   return () => writeListeners.delete(listener);
 }
 
-function notifyLocalWrite(): void {
+/** 通知订阅者：有本地写入需要推送。命令执行器与 repo 共用这一个出口。 */
+export function notifyLocalWrite(): void {
   for (const listener of writeListeners) {
     try {
       listener();
