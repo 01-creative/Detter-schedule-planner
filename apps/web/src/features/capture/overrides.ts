@@ -26,13 +26,7 @@ export interface CaptureTweaks {
 
 /** chips 上被点开的那一类修正。 */
 export type TweakTarget =
-  | "time"
-  | "duration"
-  | "location"
-  | "tags"
-  | "goal"
-  | "quadrant"
-  | "recurrence";
+  "time" | "duration" | "location" | "tags" | "goal" | "quadrant" | "recurrence";
 
 export function hasTweaks(tweaks: CaptureTweaks): boolean {
   return Object.keys(tweaks).some((key) => tweaks[key as keyof CaptureTweaks] !== undefined);
@@ -80,7 +74,9 @@ export function applyTweaks(draft: ParsedDraft, tweaks: CaptureTweaks): ParsedDr
     if (tweaks.durationMin !== undefined) {
       next.durationMin = tweaks.durationMin;
       next.endAt =
-        next.startAt !== null && next.durationMin ? next.startAt + next.durationMin * MINUTE_MS : null;
+        next.startAt !== null && next.durationMin
+          ? next.startAt + next.durationMin * MINUTE_MS
+          : null;
     }
   }
 
@@ -101,17 +97,6 @@ export function insertToken(text: string, token: string): string {
   if (!token) return text;
   const base = text.replace(/\s+$/, "");
   return base ? `${base} ${token} ` : `${token} `;
-}
-
-/**
- * 多行粘贴拆分：每行独立成一条。
- * 空行直接丢掉 —— 从网页/微信复制来的文本经常夹着空行，留着会变成空记录。
- */
-export function splitCaptureLines(text: string): string[] {
-  return text
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0);
 }
 
 /**

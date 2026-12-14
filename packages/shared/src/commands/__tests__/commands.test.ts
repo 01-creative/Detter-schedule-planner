@@ -1,11 +1,22 @@
 import { describe, expect, it } from "vitest";
-import { AssessmentSchema, CourseSchema, InboxItemSchema, TaskSchema } from "../../entities.ts";
+import {
+  AssessmentSchema,
+  CourseSchema,
+  GoalSchema,
+  InboxItemSchema,
+  TaskSchema,
+  type ParsedDraft,
+} from "../../entities.ts";
 import { parseQuickCapture } from "../../nlp.ts";
 import {
   CommandError,
   captureAdd,
   courseAddAssessment,
+  inboxMerge,
+  inboxRetext,
+  inboxSplit,
   inboxTriage,
+  mergeReparsed,
   snapshotFrom,
   taskComplete,
   taskCreate,
@@ -24,7 +35,9 @@ import {
 
 const NOW = new Date(2026, 10, 25, 10, 0, 0).getTime();
 
-function makeCtx(options: { now?: number; snapshot?: CommandSnapshot; ids?: string[] } = {}): CommandContext {
+function makeCtx(
+  options: { now?: number; snapshot?: CommandSnapshot; ids?: string[] } = {},
+): CommandContext {
   const ids = [...(options.ids ?? [])];
   let counter = 0;
   return {
@@ -93,12 +106,13 @@ describe("task.create", () => {
 
   it("有时间就产生 reminder.schedule 副作用（offset 去重升序）", () => {
     const dueAt = NOW + 3_600_000;
-    const plan = taskCreate.run(
-      { title: "交作业", dueAt, remindOffsets: [30, 0, 30] },
-      makeCtx(),
-    );
+    const plan = taskCreate.run({ title: "交作业", dueAt, remindOffsets: [30, 0, 30] }, makeCtx());
     const effect = plan.effects[0];
-    expect(effect).toMatchObject({ kind: "reminder.schedule", taskId: "generated-1", baseAt: dueAt });
+    expect(effect).toMatchObject({
+      kind: "reminder.schedule",
+      taskId: "generated-1",
+      baseAt: dueAt,
+    });
     expect(effect?.kind === "reminder.schedule" ? effect.offsets : []).toEqual([0, 30]);
   });
 
@@ -149,7 +163,11 @@ describe("task.update", () => {
     const withReminder = snapshotFrom({ task: [taskRow({ remindOffsets: [15] })] });
     const dueAt = NOW + 7_200_000;
     const plan = taskUpdate.run({ id: "task-1", dueAt }, makeCtx({ snapshot: withReminder }));
-    expect(plan.effects[0]).toMatchObject({ kind: "reminder.schedule", baseAt: dueAt, offsets: [15] });
+    expect(plan.effects[0]).toMatchObject({
+      kind: "reminder.schedule",
+      baseAt: dueAt,
+      offsets: [15],
+    });
   });
 
   it("任务不存在 → not_found；空 patch → validation_error", () => {
@@ -162,10 +180,12 @@ describe("task.update", () => {
   });
 
   it("非法字段值被 schema 拦下", () => {
-    expect(() => taskUpdate.run({ id: "task-1", status: "finished" }, makeCtx({ snapshot }))).toThrow(
+    expect(() =>
+      taskUpdate.run({ id: "task-1", status: "finished" }, makeCtx({ snapshot })),
+    ).toThrow(CommandError);
+    expect(() => taskUpdate.run({ id: "task-1", tags: "作业" }, makeCtx({ snapshot }))).toThrow(
       CommandError,
     );
-    expect(() => taskUpdate.run({ id: "task-1", tags: "作业" }, makeCtx({ snapshot }))).toThrow(CommandError);
   });
 });
 
@@ -178,7 +198,12 @@ describe("task.move", () => {
 
   it("只给象限：换算到目标象限并保留相对位置", () => {
     const plan = taskMove.run({ id: "task-1", quadrant: 1 }, makeCtx({ snapshot }));
-    const data = plan.ops[0]?.data as { posX: number; posY: number; quadrant: number; manualQuadrant: boolean };
+    const data = plan.ops[0]?.data as {
+      posX: number;
+      posY: number;
+      quadrant: number;
+      manualQuadrant: boolean;
+    };
     expect(data.quadrant).toBe(1);
     expect(data.posX).toBeGreaterThanOrEqual(0.5);
     expect(data.posY).toBeLessThanOrEqual(0.5);
@@ -228,9 +253,9 @@ describe("task.complete", () => {
       expect.objectContaining({ code: "not_found" }),
     );
     const withTask = snapshotFrom({ task: [taskRow()] });
-    expect(() => taskComplete.run({ id: "task-1", done: "yes" }, makeCtx({ snapshot: withTask }))).toThrow(
-      CommandError,
-    );
+    expect(() =>
+      taskComplete.run({ id: "task-1", done: "yes" }, makeCtx({ snapshot: withTask })),
+    ).toThrow(CommandError);
   });
 });
 
@@ -271,7 +296,12 @@ describe("capture.add", () => {
     const op = plan.ops[0]!;
     expect(op).toMatchObject({ kind: "create", entity: "inbox", id: "inbox-1" });
     const data = op.data as Record<string, unknown>;
-    expect(data).toMatchObject({ status: "pending", taskId: null, source: "hotkey", capturedAt: NOW });
+    expect(data).toMatchObject({
+      status: "pending",
+      taskId: null,
+      source: "hotkey",
+      capturedAt: NOW,
+    });
     const parsed = data.parsed as { title: string; startAt: number; tags: string[] };
     expect(parsed.title).toBe("交高数作业");
     expect(parsed.startAt).toBe(new Date(2026, 10, 26, 15, 0, 0).getTime());
@@ -358,7 +388,11 @@ describe("inbox.triage", () => {
       startAt,
       remindOffsets: [30],
     });
-    expect(plan.effects[0]).toMatchObject({ kind: "reminder.schedule", baseAt: startAt, offsets: [30] });
+    expect(plan.effects[0]).toMatchObject({
+      kind: "reminder.schedule",
+      baseAt: startAt,
+      offsets: [30],
+    });
   });
 
   it("已经分诊过 → invalid_state；不存在 → not_found", () => {
@@ -373,9 +407,9 @@ describe("inbox.triage", () => {
 
   it("非法 patch（象限越界 / 提前量为负）被 schema 拦下", () => {
     const snapshot = snapshotFrom({ inbox: [inboxRow()] });
-    expect(() => inboxTriage.run({ id: "inbox-1", patch: { quadrant: 9 } }, makeCtx({ snapshot }))).toThrow(
-      CommandError,
-    );
+    expect(() =>
+      inboxTriage.run({ id: "inbox-1", patch: { quadrant: 9 } }, makeCtx({ snapshot })),
+    ).toThrow(CommandError);
     expect(() =>
       inboxTriage.run({ id: "inbox-1", patch: { remindOffsetMin: -5 } }, makeCtx({ snapshot })),
     ).toThrow(CommandError);
@@ -415,7 +449,11 @@ describe("course.addAssessment", () => {
       quadrant: 2,
       source: "manual",
     });
-    expect(plan.ops[1]).toMatchObject({ kind: "create", entity: "assessment", id: "assessment-new" });
+    expect(plan.ops[1]).toMatchObject({
+      kind: "create",
+      entity: "assessment",
+      id: "assessment-new",
+    });
     expect(plan.ops[1]?.data).toMatchObject({
       courseId: "course-1",
       title: "大作业",
@@ -481,7 +519,10 @@ describe("course.addAssessment", () => {
       expect.objectContaining({ code: "validation_error" }),
     );
     expect(() =>
-      courseAddAssessment.run({ title: "大作业" }, makeCtx({ snapshot: snapshotFrom({ course: [] }) })),
+      courseAddAssessment.run(
+        { title: "大作业" },
+        makeCtx({ snapshot: snapshotFrom({ course: [] }) }),
+      ),
     ).toThrow(expect.objectContaining({ code: "validation_error" }));
   });
 
@@ -493,7 +534,261 @@ describe("course.addAssessment", () => {
       TaskSchema.parse({ ...taskData, id: plan.ops[0]?.id, createdAt: NOW, updatedAt: NOW }),
     ).not.toThrow();
     expect(() =>
-      AssessmentSchema.parse({ ...assessmentData, id: plan.ops[1]?.id, createdAt: NOW, updatedAt: NOW }),
+      AssessmentSchema.parse({
+        ...assessmentData,
+        id: plan.ops[1]?.id,
+        createdAt: NOW,
+        updatedAt: NOW,
+      }),
     ).not.toThrow();
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/*                        inbox.merge / split / retext                         */
+/* -------------------------------------------------------------------------- */
+
+/** 一条待整理的收件箱记录（parsed 按同一套解析器现算，避免手写草稿） */
+function pendingInbox(
+  id: string,
+  rawText: string,
+  capturedAt: number,
+  overrides: Record<string, unknown> = {},
+) {
+  return InboxItemSchema.parse({
+    id,
+    rawText,
+    createdAt: capturedAt,
+    updatedAt: capturedAt,
+    capturedAt,
+    parsed: parseQuickCapture(rawText, { now: NOW }),
+    ...overrides,
+  });
+}
+
+describe("inbox.merge", () => {
+  it("按记录时间拼接原文（保留换行）、标题取最早那条、其余字段重新解析", () => {
+    const snapshot = snapshotFrom({
+      inbox: [
+        pendingInbox("later", "开会 在教三", NOW + 2000),
+        pendingInbox("early", "明天 交作业 #作业", NOW),
+      ],
+    });
+    const plan = inboxMerge.run({ ids: ["later", "early"] }, makeCtx({ snapshot }));
+
+    expect(plan.ops).toHaveLength(2);
+    const patch = plan.ops[0]!;
+    expect(patch).toMatchObject({ kind: "patch", entity: "inbox", id: "early" });
+    expect(patch.data?.rawText).toBe("明天 交作业 #作业\n开会 在教三");
+    expect(patch.data?.status).toBe("pending");
+    expect(patch.data?.taskId).toBeNull();
+
+    const parsed = patch.data?.parsed as ParsedDraft;
+    expect(parsed.title).toBe("交作业"); // 标题取第一条
+    expect(parsed.tags).toEqual(["作业"]); // 标签来自合并后的原文
+    expect(parsed.location).toBe("教三"); // 地点来自第二条，也没有丢
+    expect(parsed.startAt).not.toBeNull();
+
+    // 其余条目软删除（保留墓碑，撤销时能救回来）
+    expect(plan.ops[1]).toMatchObject({ kind: "delete", entity: "inbox", id: "later" });
+    expect(plan.effects).toEqual([]);
+  });
+
+  it("三条合并 → 1 个 patch + 2 个 delete；顺序只看记录时间", () => {
+    const snapshot = snapshotFrom({
+      inbox: [
+        pendingInbox("c", "丙", NOW + 3),
+        pendingInbox("a", "甲", NOW + 1),
+        pendingInbox("b", "乙", NOW + 2),
+      ],
+    });
+    const plan = inboxMerge.run({ ids: ["c", "a", "b"] }, makeCtx({ snapshot }));
+    expect(plan.ops).toHaveLength(3);
+    expect(plan.ops[0]).toMatchObject({ kind: "patch", id: "a" });
+    expect(plan.ops[0]?.data?.rawText).toBe("甲\n乙\n丙");
+    expect(plan.ops.slice(1).map((op) => op.id)).toEqual(["b", "c"]);
+  });
+
+  it("少于两条 / id 重复 → validation_error", () => {
+    const snapshot = snapshotFrom({ inbox: [pendingInbox("a", "一条", NOW)] });
+    expect(() => inboxMerge.run({ ids: ["a"] }, makeCtx({ snapshot }))).toThrow(
+      expect.objectContaining({ code: "validation_error" }),
+    );
+    expect(() => inboxMerge.run({ ids: ["a", "a"] }, makeCtx({ snapshot }))).toThrow(
+      expect.objectContaining({ code: "validation_error" }),
+    );
+  });
+
+  it("包含已分诊的条目 → invalid_state；不存在的条目 → not_found", () => {
+    const triaged = snapshotFrom({
+      inbox: [
+        pendingInbox("a", "一条", NOW),
+        pendingInbox("b", "两条", NOW + 1, { status: "triaged" }),
+      ],
+    });
+    expect(() => inboxMerge.run({ ids: ["a", "b"] }, makeCtx({ snapshot: triaged }))).toThrow(
+      expect.objectContaining({ code: "invalid_state" }),
+    );
+
+    const missing = snapshotFrom({ inbox: [pendingInbox("a", "一条", NOW)] });
+    expect(() => inboxMerge.run({ ids: ["a", "nope"] }, makeCtx({ snapshot: missing }))).toThrow(
+      expect.objectContaining({ code: "not_found" }),
+    );
+  });
+});
+
+describe("inbox.split", () => {
+  const numbered = "通知：\n1. 明天 交作业 #作业\n2. 周五 开会 在教三";
+
+  it("按编号拆分：第一条沿用原 id，其余新建，每条独立解析", () => {
+    const snapshot = snapshotFrom({ inbox: [pendingInbox("item", numbered, NOW)] });
+    const plan = inboxSplit.run(
+      { id: "item", mode: "numbering" },
+      makeCtx({ ids: ["new-1", "new-2"], snapshot }),
+    );
+
+    expect(plan.ops).toHaveLength(3);
+    expect(plan.ops[0]).toMatchObject({ kind: "patch", entity: "inbox", id: "item" });
+    expect(plan.ops[0]?.data?.rawText).toBe("通知：");
+    expect(plan.ops[0]?.data?.status).toBe("pending");
+
+    expect(plan.ops[1]).toMatchObject({ kind: "create", entity: "inbox", id: "new-1" });
+    expect(plan.ops[1]?.data).toMatchObject({
+      rawText: "明天 交作业 #作业",
+      status: "pending",
+      capturedAt: NOW,
+    });
+    expect((plan.ops[1]?.data?.parsed as ParsedDraft).tags).toEqual(["作业"]);
+
+    expect(plan.ops[2]).toMatchObject({ kind: "create", entity: "inbox", id: "new-2" });
+    expect((plan.ops[2]?.data?.parsed as ParsedDraft).location).toBe("教三");
+  });
+
+  it("按行拆分：每行一条，行内文字原样保留（编号不剥）", () => {
+    const snapshot = snapshotFrom({ inbox: [pendingInbox("item", "1. 交作业\n2. 开会", NOW)] });
+    const plan = inboxSplit.run(
+      { id: "item", mode: "lines" },
+      makeCtx({ ids: ["new-1"], snapshot }),
+    );
+    expect(plan.ops).toHaveLength(2);
+    expect(plan.ops[0]?.data?.rawText).toBe("1. 交作业");
+    expect(plan.ops[1]?.data?.rawText).toBe("2. 开会");
+  });
+
+  it("默认按编号拆", () => {
+    const snapshot = snapshotFrom({ inbox: [pendingInbox("item", "1. 甲\n2. 乙", NOW)] });
+    const plan = inboxSplit.run({ id: "item" }, makeCtx({ ids: ["new-1"], snapshot }));
+    expect(plan.ops).toHaveLength(2);
+    expect(plan.ops[0]?.data?.rawText).toBe("甲");
+  });
+
+  it("拆不开（只有一行 / 没有编号）→ invalid_state", () => {
+    const oneLine = snapshotFrom({ inbox: [pendingInbox("item", "就一句话", NOW)] });
+    expect(() => inboxSplit.run({ id: "item" }, makeCtx({ snapshot: oneLine }))).toThrow(
+      expect.objectContaining({ code: "invalid_state" }),
+    );
+    expect(() =>
+      inboxSplit.run({ id: "item", mode: "lines" }, makeCtx({ snapshot: oneLine })),
+    ).toThrow(expect.objectContaining({ code: "invalid_state" }));
+
+    // 多行但没有编号：按编号拆拆不开，按行拆可以
+    const multi = snapshotFrom({ inbox: [pendingInbox("item", "买牛奶\n洗衣服", NOW)] });
+    expect(() => inboxSplit.run({ id: "item" }, makeCtx({ snapshot: multi }))).toThrow(
+      expect.objectContaining({ code: "invalid_state" }),
+    );
+    expect(
+      inboxSplit.run({ id: "item", mode: "lines" }, makeCtx({ ids: ["new-1"], snapshot: multi }))
+        .ops,
+    ).toHaveLength(2);
+  });
+
+  it("已分诊的条目不能拆（背后挂着任务）", () => {
+    const snapshot = snapshotFrom({
+      inbox: [pendingInbox("item", "1. 甲\n2. 乙", NOW, { status: "triaged", taskId: "task-1" })],
+    });
+    expect(() => inboxSplit.run({ id: "item" }, makeCtx({ snapshot }))).toThrow(
+      expect.objectContaining({ code: "invalid_state" }),
+    );
+  });
+});
+
+describe("inbox.retext", () => {
+  const goal = GoalSchema.parse({
+    id: "g1",
+    title: "高数不挂科",
+    createdAt: NOW - 5000,
+    updatedAt: NOW - 5000,
+  });
+
+  it("改原文后重新解析；默认只沿用 @目标 绑定，不留旧时间", () => {
+    const original = "明天 交作业 @高数";
+    const parsed = parseQuickCapture(original, {
+      now: NOW,
+      goals: [{ id: "g1", title: "高数不挂科" }],
+    });
+    const snapshot = snapshotFrom({
+      goal: [goal],
+      inbox: [pendingInbox("item", original, NOW, { parsed })],
+    });
+
+    const plan = inboxRetext.run(
+      { id: "item", rawText: "后天 交作业 #作业" },
+      makeCtx({ snapshot }),
+    );
+    expect(plan.ops).toHaveLength(1);
+    expect(plan.ops[0]).toMatchObject({ kind: "patch", entity: "inbox", id: "item" });
+    expect(plan.ops[0]?.data?.rawText).toBe("后天 交作业 #作业");
+
+    const next = plan.ops[0]?.data?.parsed as ParsedDraft;
+    expect(next.title).toBe("交作业");
+    expect(next.tags).toEqual(["作业"]);
+    expect(next.startAt).toBe(parsed.startAt! + 86_400_000); // 时间以新原文为准
+    // @目标 绑定不是文本能表达的，默认沿用
+    expect(next.goalId).toBe("g1");
+    expect(next.goalTitle).toBe("高数不挂科");
+  });
+
+  it("keepFields 点名时间/标签/地点时才沿用旧值", () => {
+    const original = "明天下午3点 交作业 #作业 在教三";
+    const parsed = parseQuickCapture(original, { now: NOW });
+    const snapshot = snapshotFrom({ inbox: [pendingInbox("item", original, NOW, { parsed })] });
+
+    const plan = inboxRetext.run(
+      { id: "item", rawText: "交作业", keepFields: ["time", "tags", "location"] },
+      makeCtx({ snapshot }),
+    );
+    const next = plan.ops[0]?.data?.parsed as ParsedDraft;
+    expect(next.startAt).toBe(parsed.startAt);
+    expect(next.tags).toEqual(["作业"]);
+    expect(next.location).toBe("教三");
+    expect(next.title).toBe("交作业");
+  });
+
+  it("mergeReparsed：新文本解析出来的值优先于旧值", () => {
+    const previous = parseQuickCapture("明天 交作业 #作业", { now: NOW });
+    const next = parseQuickCapture("后天 开会 #会议", { now: NOW });
+    const merged = mergeReparsed(previous, next, ["time", "tags"]);
+    expect(merged.startAt).toBe(next.startAt);
+    expect(merged.tags).toEqual(["会议"]);
+  });
+
+  it("已分诊条目也能改原文：只写 rawText / parsed，不动状态与 taskId", () => {
+    const snapshot = snapshotFrom({
+      inbox: [pendingInbox("item", "旧原文", NOW, { status: "triaged", taskId: "task-1" })],
+    });
+    const plan = inboxRetext.run({ id: "item", rawText: "新原文" }, makeCtx({ snapshot }));
+    expect(plan.ops[0]?.kind).toBe("patch");
+    expect(plan.ops[0]?.data).not.toHaveProperty("status");
+    expect(plan.ops[0]?.data).not.toHaveProperty("taskId");
+  });
+
+  it("空原文 → validation_error；条目不存在 → not_found", () => {
+    const snapshot = snapshotFrom({ inbox: [pendingInbox("item", "旧原文", NOW)] });
+    expect(() => inboxRetext.run({ id: "item", rawText: "   " }, makeCtx({ snapshot }))).toThrow(
+      CommandError,
+    );
+    expect(() => inboxRetext.run({ id: "nope", rawText: "新原文" }, makeCtx({ snapshot }))).toThrow(
+      expect.objectContaining({ code: "not_found" }),
+    );
   });
 });

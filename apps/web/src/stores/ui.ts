@@ -38,6 +38,26 @@ interface UIState {
   goalRailDrawerOpen: boolean;
   setGoalRailDrawerOpen: (open: boolean) => void;
 
+  /**
+   * 「目标」抽屉（右栏顶部按钮打开）。
+   *
+   * 为什么不放在 GoalRailShell 的局部 state 里：右键菜单的「关联目标 → 新建目标」
+   * 也能把它打开，两边不在同一棵子树里。
+   */
+  goalPanelOpen: boolean;
+  setGoalPanelOpen: (open: boolean) => void;
+
+  /**
+   * 右栏的「打开任务详情 / 精确坐标」请求。
+   *
+   * 详情面板与坐标对话框都挂在 QuadrantBoard 上（它们要读平面数据、要联动预览），
+   * 而右栏是兄弟组件；把「当前要看哪一条」放进 UI store 比事件总线好调试。
+   */
+  detailTaskId: string | null;
+  setDetailTaskId: (id: string | null) => void;
+  coordTaskId: string | null;
+  setCoordTaskId: (id: string | null) => void;
+
   /** 移动端底部「更多」 */
   mobileMoreOpen: boolean;
   setMobileMoreOpen: (open: boolean) => void;
@@ -56,6 +76,15 @@ export const useUIStore = create<UIState>((set) => ({
 
   goalRailDrawerOpen: false,
   setGoalRailDrawerOpen: (goalRailDrawerOpen) => set({ goalRailDrawerOpen }),
+
+  goalPanelOpen: false,
+  setGoalPanelOpen: (goalPanelOpen) => set({ goalPanelOpen }),
+
+  detailTaskId: null,
+  setDetailTaskId: (detailTaskId) => set({ detailTaskId }),
+
+  coordTaskId: null,
+  setCoordTaskId: (coordTaskId) => set({ coordTaskId }),
 
   mobileMoreOpen: false,
   setMobileMoreOpen: (mobileMoreOpen) => set({ mobileMoreOpen }),

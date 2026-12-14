@@ -1,7 +1,18 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import type { ReactNode } from "react";
-import { Archive, CalendarDays, Ellipsis, MapPin, Pencil, Target, Trash, Undo2 } from "lucide-react";
-import type { InboxItem, Task } from "@detter/shared";
+import {
+  Archive,
+  CalendarDays,
+  Ellipsis,
+  MapPin,
+  Pencil,
+  Scissors,
+  SplitSquareVertical,
+  Target,
+  Trash,
+  Undo2,
+} from "lucide-react";
+import { splitCaptureText, type InboxItem, type SplitMode, type Task } from "@detter/shared";
 import { Badge, Button, Chip, Popover, cn } from "@detter/ui";
 import { formatRelative, formatWhen } from "@/lib/format";
 import { draftOf } from "./actions";
@@ -12,6 +23,9 @@ import { draftOf } from "./actions";
  * 显示的是**原始文本**（最多两行）而不是解析后的标题：用户在收件箱里
  * 认出自己写的那句话，比认出一句被解析器改写过的标题更快。
  * 解析结果放在 chips 里，随时能看、能改。
+ *
+ * 手工调整（合并 / 拆分 / 改原文）是这个卡片存在的第二个理由：
+ * 粘贴进来的东西被解析器拆错时，用户必须能就地修，而不是删了重记。
  */
 
 export interface InboxCardProps {
@@ -29,6 +43,8 @@ export interface InboxCardProps {
   onDelete: () => void;
   onRestore: () => void;
   onSaveText: (text: string) => Promise<void>;
+  /** 拆分这一条：lines = 按行，numbering = 按编号 */
+  onSplit: (mode: SplitMode) => void;
 }
 
 export function InboxCard({
@@ -45,6 +61,7 @@ export function InboxCard({
   onDelete,
   onRestore,
   onSaveText,
+  onSplit,
 }: InboxCardProps) {
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(item.rawText);
@@ -52,6 +69,23 @@ export function InboxCard({
 
   const draft = draftOf(item);
   const handled = item.status !== "pending";
+
+  /**
+   * 能不能拆，直接问切分器：卡片上只出现「真的拆得开」的入口，
+   * 点了才报错是最烦人的一种交互。
+   */
+  const split = useMemo(() => {
+    const lines = item.rawText
+      .replace(/\r\n?/g, "\n")
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0);
+    return {
+      lineCount: lines.length,
+      byLine: lines.length > 1,
+      byNumbering: splitCaptureText(item.rawText).length > 1,
+    };
+  }, [item.rawText]);
 
   const startEdit = () => {
     setText(item.rawText);
@@ -75,12 +109,10 @@ export function InboxCard({
   };
 
   return (
-    <li
-      className={cn(
-        "[content-visibility:auto] [contain-intrinsic-size:auto_120px]",
-        handled && "opacity-80",
-      )}
-    >
+    // 这里刻意不用 `[content-visibility:auto]`：它会让每张卡片各自形成绘制上下文，
+    // 于是「更多操作」菜单（absolute 弹层）会被下一张卡片盖住、点不到。
+    // 收件箱本来就只有几十条，省下的那点渲染成本不值得让菜单失灵。
+    <li className={cn(handled && "opacity-80")}>
       <article
         className={cn(
           "rounded-lg border bg-surface-solid p-3.5 shadow-1 transition-[border-color,box-shadow] duration-[var(--dur-2)]",
@@ -131,7 +163,9 @@ export function InboxCard({
                 </div>
               </div>
             ) : (
-              <p className="text-body leading-[22px] font-strong line-clamp-2 break-words text-ink-900">
+              // whitespace-pre-line：合并/多行粘贴进来的记录要看得见换行，
+              // 否则「这是一条 3 行的记录」在界面上跟一句话没区别，用户不会想到去拆
+              <p className="text-body leading-[22px] font-strong line-clamp-2 break-words whitespace-pre-line text-ink-900">
                 {item.rawText}
               </p>
             )}
@@ -142,6 +176,7 @@ export function InboxCard({
 
             {!editing && (
               <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                {split.lineCount > 1 && <Chip tone="muted">{split.lineCount} 行</Chip>}
                 {draft.startAt && (
                   <Chip icon={<CalendarDays className="size-3" aria-hidden="true" />}>
                     {formatWhen({
@@ -210,6 +245,26 @@ export function InboxCard({
                               startEdit();
                             }}
                           />
+                          {split.byNumbering && (
+                            <MenuItem
+                              icon={<SplitSquareVertical className="size-3.5" aria-hidden="true" />}
+                              label="按编号拆分"
+                              onClick={() => {
+                                close();
+                                onSplit("numbering");
+                              }}
+                            />
+                          )}
+                          {split.byLine && (
+                            <MenuItem
+                              icon={<Scissors className="size-3.5" aria-hidden="true" />}
+                              label="按行拆分"
+                              onClick={() => {
+                                close();
+                                onSplit("lines");
+                              }}
+                            />
+                          )}
                           <MenuItem
                             icon={<Archive className="size-3.5" aria-hidden="true" />}
                             label="归档"

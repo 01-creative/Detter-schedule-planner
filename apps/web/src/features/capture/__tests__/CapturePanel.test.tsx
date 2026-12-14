@@ -98,17 +98,17 @@ describe("捕获面板 · 记录", () => {
     expect(texts).toEqual(["第一条 买牛奶", "第二条 交电费 明天"].sort());
   });
 
-  it("多行粘贴：先预览 3 条，确认后批量落库", async () => {
+  it("多行粘贴（带编号）：按编号切成 3 条，确认后批量落库", async () => {
     const user = userEvent.setup();
     const input = await openPanel(user);
 
     fireEvent.paste(input, {
       clipboardData: {
-        getData: () => "买牛奶\n明天 交电费\n周五 复习线代 #学习",
+        getData: () => "1. 买牛奶\n2. 明天 交电费\n3. 周五 复习线代 #学习",
       },
     });
 
-    expect(await screen.findByText(/粘贴了/)).toBeInTheDocument();
+    expect(await screen.findByText(/切成/)).toBeInTheDocument();
     expect(screen.getByText("买牛奶")).toBeInTheDocument();
     expect(screen.getByText("明天 交电费")).toBeInTheDocument();
 
@@ -124,6 +124,27 @@ describe("捕获面板 · 记录", () => {
     );
     expect(rows.every((row) => row.status === "pending")).toBe(true);
     expect(rows.every((row) => row.parsed !== null)).toBe(true);
+  });
+
+  it("多行粘贴（无编号）：不再拆散，整段存成一条", async () => {
+    const user = userEvent.setup();
+    const input = await openPanel(user);
+
+    const pasted = "买牛奶\n明天 交电费\n周五 复习线代 #学习";
+    fireEvent.paste(input, { clipboardData: { getData: () => pasted } });
+
+    // 没有编号也没有空行 → 只有一条，不弹批量预览（浏览器默认粘贴即可）
+    expect(screen.queryByRole("button", { name: "全部保存" })).not.toBeInTheDocument();
+
+    await user.click(input);
+    fireEvent.change(input, { target: { value: pasted } });
+    await user.keyboard("{Enter}");
+
+    await waitFor(async () => {
+      expect(await db.inbox.count()).toBe(1);
+    });
+    const [item] = await db.inbox.toArray();
+    expect(item?.rawText).toBe(pasted);
   });
 
   it("Ctrl+Shift+Enter：保存为 Q1，同时建任务并把记录标成已分诊", async () => {

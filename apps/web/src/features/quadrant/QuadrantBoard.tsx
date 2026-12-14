@@ -98,11 +98,18 @@ export function QuadrantBoard() {
   const toggleGoalRail = useUIStore((state) => state.toggleGoalRailCollapsed);
   const setGoalRailDrawerOpen = useUIStore((state) => state.setGoalRailDrawerOpen);
 
+  /**
+   * 「当前打开的任务详情 / 精确坐标」放在 UI store 里：
+   * 右栏（工作项卡）与平面是两个兄弟组件，两边都要能打开同一个面板。
+   */
+  const detailId = useUIStore((state) => state.detailTaskId);
+  const setDetailId = useUIStore((state) => state.setDetailTaskId);
+  const coordId = useUIStore((state) => state.coordTaskId);
+  const setCoordId = useUIStore((state) => state.setCoordTaskId);
+
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [detailId, setDetailId] = useState<string | null>(null);
   const [inline, setInline] = useState<PlanePoint | null>(null);
   const [menu, setMenu] = useState<MenuState | null>(null);
-  const [coordId, setCoordId] = useState<string | null>(null);
   const [preview, setPreview] = useState<{ taskId: string; posX: number; posY: number } | null>(
     null,
   );
@@ -145,6 +152,15 @@ export function QuadrantBoard() {
       if (undoTimer.current) window.clearTimeout(undoTimer.current);
     },
     [],
+  );
+
+  /* 离开首页时把这两个「跨组件打开」的状态收回，避免下次进来凭空弹面板 */
+  useEffect(
+    () => () => {
+      setDetailId(null);
+      setCoordId(null);
+    },
+    [setDetailId, setCoordId],
   );
 
   const clearPendingClick = useCallback(() => {
@@ -608,6 +624,21 @@ export function QuadrantBoard() {
           onComposerSubmit={submitInline}
           onComposerCancel={cancelInline}
         />
+
+        {/*
+         * 平面底部提示条：右键新建是这条产品的成熟入口，但只藏在右键里等于没有。
+         * 这里常驻一条极轻的说明，空态时平面中央还会再说一次（QuadrantPlane）。
+         */}
+        <p
+          data-plane-hint=""
+          className="mt-2 flex shrink-0 flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-center text-micro text-ink-300"
+        >
+          <span>双击空白 = 新建</span>
+          <span aria-hidden="true">·</span>
+          <span className="text-ink-500">右键空白 = 在该坐标新建</span>
+          <span aria-hidden="true">·</span>
+          <span>拖动圆点 = 调整坐标</span>
+        </p>
       </div>
 
       <ContextMenu

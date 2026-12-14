@@ -42,6 +42,8 @@ const createFields = z.object({
   id: z.string().min(1).optional(),
   title: z.string().min(1).max(500),
   notes: z.string().default(""),
+  /** 任务自己的颜色；null = 跟随所属目标（见 entities.TaskSchema.color） */
+  color: z.string().nullable().default(null),
   kind: z.enum(TASK_KINDS).default("task"),
   status: z.enum(TASK_STATUSES).default("todo"),
   quadrant: QuadrantSchema.optional(),
@@ -71,6 +73,8 @@ const createFields = z.object({
 const updateFields = z.object({
   title: z.string().min(1).max(500).optional(),
   notes: z.string().optional(),
+  /** 只改任务自己的颜色；null = 恢复「跟随目标」 */
+  color: z.string().nullable().optional(),
   kind: z.enum(TASK_KINDS).optional(),
   status: z.enum(TASK_STATUSES).optional(),
   quadrant: QuadrantSchema.optional(),
@@ -129,6 +133,7 @@ function numberOf(value: unknown, fallback: number): number {
 
 export const taskCreate = defineCommand({
   name: "task.create",
+  summary: "新建一条任务（也可当作日程事件）；给了时间就会排提醒。",
   input: createFields,
   plan(input, ctx): CommandPlan {
     const id = input.id ?? ctx.newId();
@@ -143,6 +148,7 @@ export const taskCreate = defineCommand({
     const data: Record<string, unknown> = {
       title: input.title,
       notes: input.notes,
+      color: input.color,
       kind: input.kind,
       status: input.status,
       quadrant,
@@ -182,6 +188,7 @@ export const taskCreate = defineCommand({
 
 export const taskUpdate = defineCommand({
   name: "task.update",
+  summary: "修改任务的部分字段；只传要改的，不需要传全量。",
   input: updateFields.extend({ id: z.string().min(1) }),
   reads: (input) => [{ entity: "task", id: input.id }],
   plan(input, ctx): CommandPlan {
@@ -235,6 +242,7 @@ export const taskUpdate = defineCommand({
 
 export const taskMove = defineCommand({
   name: "task.move",
+  summary: "把任务移到另一个象限或坐标；坐标优先，象限由坐标推导。",
   input: z.object({
     id: z.string().min(1),
     /** 目标象限；给了坐标时由坐标推导，忽略此值 */
@@ -292,6 +300,7 @@ export const taskMove = defineCommand({
 
 export const taskComplete = defineCommand({
   name: "task.complete",
+  summary: "把任务标记为完成；done=false 可撤销完成。",
   input: z.object({
     id: z.string().min(1),
     /** false = 撤销完成（重新打开） */
@@ -327,6 +336,7 @@ export const taskComplete = defineCommand({
 
 export const taskDelete = defineCommand({
   name: "task.delete",
+  summary: "软删除任务；墓碑会保留，可通过同步恢复。",
   input: z.object({ id: z.string().min(1) }),
   reads: (input) => [{ entity: "task", id: input.id }],
   plan(input, ctx): CommandPlan {

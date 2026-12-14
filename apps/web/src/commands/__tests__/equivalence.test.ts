@@ -1,11 +1,7 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { beforeEach, describe, expect, it } from "vitest";
-import {
-  ENTITY_TABLES,
-  type EntityName,
-  type EntityOp,
-} from "@detter/shared";
+import { ENTITY_TABLES, type EntityName, type EntityOp } from "@detter/shared";
 import { db } from "@/db";
 import { LOCAL_TABLE } from "@/db/repo";
 import { createNodeDb } from "../../../../api/src/db/node.ts";
@@ -57,7 +53,12 @@ interface RawEffect {
 
 interface NormalizedSide {
   entities: Array<{ entity: EntityName; payload: Record<string, unknown> }>;
-  ops: Array<{ entity: EntityName; entityId: string; deleted: boolean; payload: Record<string, unknown> | null }>;
+  ops: Array<{
+    entity: EntityName;
+    entityId: string;
+    deleted: boolean;
+    payload: Record<string, unknown> | null;
+  }>;
   effects: Array<{ command: string; kind: string; payload: Record<string, unknown> }>;
 }
 
@@ -160,7 +161,10 @@ async function readLocalSide(plans: EntityOp[][]) {
   const entities: RawEntity[] = [];
   let order = 0;
   for (const entity of ENTITIES) {
-    const tables = db as unknown as Record<string, { toArray(): Promise<Array<Record<string, unknown>>> }>;
+    const tables = db as unknown as Record<
+      string,
+      { toArray(): Promise<Array<Record<string, unknown>>> }
+    >;
     const tableName = LOCAL_TABLE[entity];
     for (const row of await tables[tableName]!.toArray()) {
       entities.push({
@@ -182,9 +186,12 @@ async function readLocalSide(plans: EntityOp[][]) {
 
   const effectRows = await db.meta.where("key").startsWith("commandEffect:").toArray();
   const effects: RawEffect[] = effectRows
-    .map((row) => row.value as { command: string; effect: { kind: string } } & Record<string, unknown>)
+    .map(
+      (row) => row.value as { command: string; effect: { kind: string } } & Record<string, unknown>,
+    )
     .map((value) => {
-      const effect = (value as unknown as { effect: Record<string, unknown>; command: string }).effect;
+      const effect = (value as unknown as { effect: Record<string, unknown>; command: string })
+        .effect;
       const { kind, ...payload } = effect as { kind: string } & Record<string, unknown>;
       return { command: (value as unknown as { command: string }).command, kind, payload };
     });
@@ -204,7 +211,12 @@ async function readServerSide(
     );
     for (const row of rows) {
       const payload = JSON.parse(row.payload) as Record<string, unknown>;
-      entities.push({ entity, payload, createdAt: Number(payload.createdAt ?? 0), order: entities.length });
+      entities.push({
+        entity,
+        payload,
+        createdAt: Number(payload.createdAt ?? 0),
+        order: entities.length,
+      });
     }
   }
 
@@ -356,6 +368,44 @@ describe("等价性：同一命令，客户端执行器 vs 服务端执行器", 
           dueAt: new Date(2026, 11, 1, 23, 59, 59, 999).getTime(),
           taskSource: "ai",
         },
+      },
+    ]);
+  });
+
+  it("inbox.merge：合并后的原文、重新解析与软删除在两侧一致", async () => {
+    await expectEquivalent([
+      {
+        command: "capture.add",
+        input: { id: "inbox-eq-1", text: "明天 交作业 #作业", source: "manual" },
+      },
+      {
+        command: "capture.add",
+        input: { id: "inbox-eq-2", text: "周五 开会 在教三", source: "manual" },
+      },
+      { command: "inbox.merge", input: { ids: ["inbox-eq-1", "inbox-eq-2"] } },
+    ]);
+  });
+
+  it("inbox.split：第一条沿用原 id、新建条目的解析在两侧一致", async () => {
+    await expectEquivalent([
+      {
+        command: "capture.add",
+        input: {
+          id: "inbox-eq-1",
+          text: "1. 明天 交作业 #作业\n2. 周五 开会 在教三",
+          source: "hotkey",
+        },
+      },
+      { command: "inbox.split", input: { id: "inbox-eq-1", mode: "numbering" } },
+    ]);
+  });
+
+  it("inbox.retext：改原文后重新解析，两侧字段一致", async () => {
+    await expectEquivalent([
+      { command: "capture.add", input: { id: "inbox-eq-1", text: "旧的一句话", source: "manual" } },
+      {
+        command: "inbox.retext",
+        input: { id: "inbox-eq-1", rawText: "明天下午3点 交作业 #作业" },
       },
     ]);
   });

@@ -3,6 +3,7 @@ import { Sparkles } from "lucide-react";
 import { Badge, Card } from "@detter/ui";
 import type { ApiKeyCreated } from "@detter/shared";
 import { ApiKeySection } from "./ApiKeySection";
+import { AiLinkSection } from "./AiLinkSection";
 import { McpSection } from "./McpSection";
 import { AiExportSection } from "./AiExportSection";
 
@@ -33,6 +34,7 @@ export function AISettingsSection() {
       </Card>
 
       <ApiKeySection onKeyCreated={(created: ApiKeyCreated) => setPlaintext(created.plaintext)} />
+      <AiLinkSection apiKey={plaintext} />
       <McpSection apiKey={plaintext} />
       <AiExportSection />
     </div>

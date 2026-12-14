@@ -127,6 +127,13 @@ export const TaskSchema = z.object({
   ...baseEntityShape,
   title: z.string().min(1).max(500),
   notes: z.string().default(""),
+  /**
+   * 这条任务自己的颜色（HEX）。null = 跟随所属目标；目标也没有时 UI 用默认灰。
+   *
+   * 为什么放在 Task 而不是只靠 Goal：平面上每个点都要能单独上色——
+   * 右键新建的点往往没有目标，但它同样必须能从右栏改颜色。
+   */
+  color: z.string().nullable().default(null),
   kind: TaskKindSchema.default("task"),
   status: TaskStatusSchema.default("todo"),
   /** 派生字段：保存时由 posX/posY 推导；筛选、统计、接口仍读它 */

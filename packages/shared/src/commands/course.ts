@@ -62,6 +62,7 @@ const assessmentTaskSources = ["manual", "ai", "import"] as const;
 
 export const courseAddAssessment = defineCommand({
   name: "course.addAssessment",
+  summary: "给课程加一个考核项，并自动生成一条带截止时间的任务。",
   input: z.object({
     /** 二选一：courseId 优先；只给名字时按名字找，找不到就建课 */
     courseId: z.string().min(1).optional(),

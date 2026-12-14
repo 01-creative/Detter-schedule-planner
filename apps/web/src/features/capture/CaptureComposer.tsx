@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ChangeEvent, ClipboardEvent, KeyboardEvent, ReactNode } from "react";
-import { parseQuickCapture, type Quadrant } from "@detter/shared";
+import { parseQuickCapture, splitCaptureText, type Quadrant } from "@detter/shared";
 import { cn, useToast } from "@detter/ui";
 import { useActiveGoals } from "@/db/hooks";
 import { BatchPreview } from "./BatchPreview";
@@ -11,7 +11,6 @@ import {
   applyTweaks,
   insertToken,
   QUICK_TOKENS,
-  splitCaptureLines,
   type CaptureTweaks,
   type TweakTarget,
 } from "./overrides";
@@ -292,11 +291,13 @@ export function CaptureComposer({
 
   const onPaste = useCallback((event: ClipboardEvent<HTMLTextAreaElement>) => {
     const text = event.clipboardData.getData("text/plain");
-    const lines = splitCaptureLines(text);
-    if (lines.length <= 1) return;
+    const pieces = splitCaptureText(text);
+    // 只切出一条时什么都不做：让浏览器把整段原样粘进输入框，
+    // 由用户按一次回车存成**一条**多行记录（无编号的多行不再被拆散）。
+    if (pieces.length <= 1) return;
     // 多行粘贴不直接写进输入框：先拆成 N 条给用户确认，避免把整个清单存成一条
     event.preventDefault();
-    setBatch(lines);
+    setBatch(pieces);
   }, []);
 
   const onChange = (event: ChangeEvent<HTMLTextAreaElement>) => {
@@ -361,7 +362,7 @@ export function CaptureComposer({
       >
         {batch ? (
           <BatchPreview
-            lines={batch}
+            pieces={batch}
             goals={goals}
             busy={busy}
             onConfirm={() => void confirmBatch()}

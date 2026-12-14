@@ -24,6 +24,7 @@ import { reminderRoutes } from "./routes/reminders";
 import { pushRoutes } from "./routes/push";
 import { calendarRoutes } from "./routes/calendar";
 import { courseRoutes } from "./routes/courses";
+import { aiAccessRoutes } from "./routes/ai";
 
 /** 请求体上限：安全文档要求 1MB（同步批次最多 500 个 op）。 */
 export const MAX_BODY_BYTES = 1024 * 1024;
@@ -145,6 +146,8 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
   app.route("/api/v1", authPublicRoutes(resolved));
   // 日历订阅（T14）：系统日历不带 Cookie，用 URL 里的随机 token 鉴权
   app.route("/api/v1", calendarRoutes(resolved));
+  // AI 接入说明：/llms.txt、/.well-known/detter.json、/ai?k=...、/（Accept 协商）
+  app.route("/", aiAccessRoutes(resolved));
 
   // 受保护路由：先 CSRF 再鉴权，最后按端点声明所需 scope
   const protectedApi = new Hono<AppEnv>();

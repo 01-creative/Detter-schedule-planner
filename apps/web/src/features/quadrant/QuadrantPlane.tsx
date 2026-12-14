@@ -14,6 +14,7 @@ import type { Goal, Quadrant, Task } from "@detter/shared";
 import { QUADRANT_META } from "@detter/shared";
 import { cn } from "@detter/ui";
 import { formatWhen } from "@/lib/format";
+import { resolveTaskColor } from "@/lib/task-color";
 import { PlaneAxes, PlaneBackdrop, PlaneQuadrantHeaders } from "./PlaneChrome";
 import { PlaneTaskMarker } from "./PlaneTaskMarker";
 import { InlineComposer } from "./InlineComposer";
@@ -576,6 +577,8 @@ export function QuadrantPlane({
         <p className="plane-empty-copy">
           双击平面任意位置，写下第一件事
           <br />
+          <span className="text-ink-500">右键空白 = 在该坐标新建</span>
+          <br />
           横轴越靠右越紧急，纵轴越靠上越重要
         </p>
       )}
@@ -677,9 +680,12 @@ export function QuadrantPlane({
             aria-hidden="true"
             className="plane-hover-card-bar"
             style={{
-              backgroundColor: peek.marker.task.goalId
-                ? (goalsById.get(peek.marker.task.goalId)?.color ?? "#94a3b8")
-                : "#94a3b8",
+              backgroundColor: resolveTaskColor(
+                peek.marker.task,
+                peek.marker.task.goalId
+                  ? (goalsById.get(peek.marker.task.goalId) ?? null)
+                  : null,
+              ),
             }}
           />
           <p className="plane-peek-title">{peek.marker.task.title}</p>

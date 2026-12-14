@@ -11,7 +11,7 @@ import type { SqlParam } from "./types";
  * 列顺序必须与下方 VALUES 的占位符顺序一致（insertEntityStatement / updateEntityStatement 依赖它）。
  */
 export const PROJECTION_COLUMNS: Record<EntityName, string[]> = {
-  task: ["status", "quadrant", "kind", "goal_id", "start_at", "due_at", "completed_at"],
+  task: ["status", "quadrant", "kind", "goal_id", "start_at", "due_at", "completed_at", "color"],
   goal: ["status", "kind", "sort_index"],
   inbox: ["status", "captured_at"],
   okr: ["period", "period_start", "status"],
@@ -66,6 +66,8 @@ function projectValue(entity: EntityName, column: string, payload: Payload): Sql
       if (column === "start_at") return nullableNumber(payload.startAt);
       if (column === "due_at") return nullableNumber(payload.dueAt);
       if (column === "completed_at") return nullableNumber(payload.completedAt);
+      // 任务自己的颜色；NULL = 跟随目标（圆点取色优先级在客户端）
+      if (column === "color") return nullableText(payload.color);
       return null;
     case "goal":
       if (column === "status") return asText(payload.status);

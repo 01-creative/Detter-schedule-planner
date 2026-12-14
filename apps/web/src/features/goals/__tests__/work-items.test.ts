@@ -1,0 +1,98 @@
+import { describe, expect, it } from "vitest";
+import { TaskSchema } from "@detter/shared";
+import type { Task } from "@detter/shared";
+import { resolveTaskColor, DEFAULT_TASK_COLOR } from "@/lib/task-color";
+import { axisReadout, isOverdue, sortWorkItems } from "../work-items";
+
+/**
+ * 右栏「工作项」的纯规则。
+ *
+ * 这些断言对应用户提的两条硬要求：
+ * - 排序：有截止的按截止升序 → 无截止的按创建时间倒序；
+ * - 取色：任务自己的颜色 → 所属目标 → 默认灰（没目标也必须能上色）。
+ */
+
+function makeTask(overrides: Record<string, unknown> = {}): Task {
+  return TaskSchema.parse({
+    id: "t1",
+    title: "交高数作业",
+    createdAt: 1_000,
+    updatedAt: 1_000,
+    ...overrides,
+  });
+}
+
+describe("sortWorkItems", () => {
+  it("有截止的排在无截止的前面，并按截止时间升序", () => {
+    const late = makeTask({ id: "late", dueAt: 5_000 });
+    const early = makeTask({ id: "early", dueAt: 3_000 });
+    const none = makeTask({ id: "none" });
+
+    expect(sortWorkItems([none, late, early]).map((task) => task.id)).toEqual([
+      "early",
+      "late",
+      "none",
+    ]);
+  });
+
+  it("无截止的按创建时间倒序（刚记的排前面）", () => {
+    const older = makeTask({ id: "older", createdAt: 100 });
+    const newer = makeTask({ id: "newer", createdAt: 900 });
+
+    expect(sortWorkItems([older, newer]).map((task) => task.id)).toEqual(["newer", "older"]);
+  });
+
+  it("排序稳定：同截止同创建时按 id 兜底，不随输入顺序抖动", () => {
+    const a = makeTask({ id: "a", dueAt: 5_000, createdAt: 1 });
+    const b = makeTask({ id: "b", dueAt: 5_000, createdAt: 1 });
+
+    expect(sortWorkItems([b, a]).map((task) => task.id)).toEqual(["a", "b"]);
+    expect(sortWorkItems([a, b]).map((task) => task.id)).toEqual(["a", "b"]);
+  });
+
+  it("不修改入参数组", () => {
+    const tasks = [makeTask({ id: "b", dueAt: 2 }), makeTask({ id: "a", dueAt: 1 })];
+    const snapshot = tasks.map((task) => task.id);
+    sortWorkItems(tasks);
+    expect(tasks.map((task) => task.id)).toEqual(snapshot);
+  });
+});
+
+describe("isOverdue", () => {
+  it("过了截止点且未完成才算逾期", () => {
+    const task = makeTask({ dueAt: 1_000 });
+    expect(isOverdue(task, 2_000)).toBe(true);
+    expect(isOverdue(task, 500)).toBe(false);
+    expect(isOverdue({ ...task, status: "done" }, 2_000)).toBe(false);
+    expect(isOverdue({ ...task, status: "dropped" }, 2_000)).toBe(false);
+    expect(isOverdue(makeTask(), 2_000)).toBe(false);
+  });
+});
+
+describe("axisReadout", () => {
+  it("把坐标读成人话：紧急取 posX，重要取 1 - posY", () => {
+    expect(axisReadout(0.72, 0.2)).toBe("紧急 0.72 · 重要 0.80");
+  });
+});
+
+describe("resolveTaskColor", () => {
+  it("任务自己的颜色优先于目标颜色", () => {
+    const task = makeTask({ color: "#E11D48", goalId: "g1" });
+    expect(resolveTaskColor(task, { color: "#10B981" })).toBe("#E11D48");
+  });
+
+  it("没有自己的颜色时跟随目标", () => {
+    const task = makeTask({ goalId: "g1" });
+    expect(resolveTaskColor(task, { color: "#10B981" })).toBe("#10B981");
+  });
+
+  it("既没有颜色也没有目标时回落到默认灰（右键新建的点就是这种情况）", () => {
+    const task = makeTask({ goalId: null });
+    expect(resolveTaskColor(task, null)).toBe(DEFAULT_TASK_COLOR);
+  });
+
+  it("空串与纯空格不算颜色，不能盖住目标色", () => {
+    const task = makeTask({ color: "   " });
+    expect(resolveTaskColor(task, { color: "#0EA5E9" })).toBe("#0EA5E9");
+  });
+});

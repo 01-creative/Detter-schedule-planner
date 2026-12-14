@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ToastProvider } from "@detter/ui";
-import { parseQuickCapture, type ParsedDraft } from "@detter/shared";
+import { parseQuickCapture, type InboxItem, type ParsedDraft } from "@detter/shared";
 import { db } from "@/db";
 import { captureInbox, saveEntity } from "@/db/repo";
 import { InboxBoard } from "@/features/inbox/InboxBoard";
@@ -31,6 +31,19 @@ async function seed(raw: string, parsed?: ParsedDraft) {
   return captureInbox({ rawText: raw, parsed: parsed ?? parseQuickCapture(raw), source: "hotkey" });
 }
 
+/** 带明确记录时间的种子：合并顺序按 capturedAt 排，测试里不能靠「同一毫秒」碰运气。 */
+async function seedAt(raw: string, capturedAt: number): Promise<InboxItem> {
+  const row = await saveEntity("inbox", {
+    rawText: raw,
+    parsed: parseQuickCapture(raw),
+    source: "manual",
+    status: "pending",
+    taskId: null,
+    capturedAt,
+  });
+  return row as unknown as InboxItem;
+}
+
 describe("收件箱 · 单条分诊", () => {
   it("一键整理：按解析结果建任务，记录变 triaged 并记住 taskId", async () => {
     const user = userEvent.setup();
@@ -40,9 +53,13 @@ describe("收件箱 · 单条分诊", () => {
     const button = await screen.findByRole("button", { name: "一键整理" });
     await user.click(button);
 
-    await waitFor(async () => {
-      expect(await db.tasks.count()).toBe(1);
-    });
+    // 全集并行跑时 1s 默认等待偶发不够（Dexie 事务要与别的包抢 CPU）
+    await waitFor(
+      async () => {
+        expect(await db.tasks.count()).toBe(1);
+      },
+      { timeout: 8000 },
+    );
 
     const [task] = await db.tasks.toArray();
     expect(task?.title).toBe("交高数作业");
@@ -203,8 +220,121 @@ describe("收件箱 · 批量", () => {
     renderBoard();
     await user.click(await screen.findByRole("button", { name: "全部整理" }));
 
-    await waitFor(async () => expect(await db.tasks.count()).toBe(3));
+    await waitFor(async () => expect(await db.tasks.count()).toBe(3), { timeout: 8000 });
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+});
+
+describe("收件箱 · 手工调整", () => {
+  it("多选 2 条 → 合并为一条：按记录顺序保留换行、标题取第一条、可撤销", async () => {
+    const user = userEvent.setup();
+    const first = await seedAt("明天 交高数作业 #作业", 1_000_000);
+    const second = await seedAt("周五 开会 在教三", 1_000_001);
+    renderBoard();
+
+    await user.click(await screen.findByRole("button", { name: "批量选择" }));
+    const boxes = await screen.findAllByRole("checkbox");
+    for (const box of boxes) await user.click(box);
+
+    await user.click(screen.getByRole("button", { name: "合并为一条" }));
+
+    await waitFor(async () => {
+      const alive = (await db.inbox.toArray()).filter((row) => !row.deletedAt);
+      expect(alive).toHaveLength(1);
+    });
+
+    const [merged] = (await db.inbox.toArray()).filter((row) => !row.deletedAt);
+    // 第一条沿用原 id：合并后不会变成「另一条记录」
+    expect(merged?.id).toBe(first.id);
+    expect(merged?.rawText).toBe("明天 交高数作业 #作业\n周五 开会 在教三");
+    expect(merged?.status).toBe("pending");
+    // 标题取第一条，其余字段按合并后的原文重新解析
+    expect(merged?.parsed?.title).toBe("交高数作业");
+    expect(merged?.parsed?.tags).toEqual(["作业"]);
+    expect(merged?.parsed?.location).toBe("教三");
+    // 第二条写的是墓碑，不是物理删除
+    const tombstone = (await db.inbox.toArray()).find((row) => row.id === second.id);
+    expect(tombstone?.deletedAt).not.toBeNull();
+
+    // 撤销：两条都回来，原文各自还原
+    await user.click(await screen.findByRole("button", { name: "撤销" }));
+    await waitFor(async () => {
+      const alive = (await db.inbox.toArray()).filter((row) => !row.deletedAt);
+      expect(alive).toHaveLength(2);
+    });
+    const restored = (await db.inbox.toArray()).filter((row) => !row.deletedAt);
+    expect(restored.map((row) => row.rawText).sort()).toEqual(
+      ["明天 交高数作业 #作业", "周五 开会 在教三"].sort(),
+    );
+  });
+
+  it("一条多行 → 按编号拆分：变两条，可撤销回一条", async () => {
+    const user = userEvent.setup();
+    const item = await seedAt("1. 明天 交作业 #作业\n2. 周五 开会 在教三", 1_000_000);
+    renderBoard();
+
+    // 多行条目会显示行数，提示「这条可以拆」
+    expect(await screen.findByText("2 行")).toBeInTheDocument();
+
+    await user.click(await screen.findByRole("button", { name: "更多操作" }));
+    await user.click(await screen.findByRole("button", { name: "按编号拆分" }));
+
+    await waitFor(async () => {
+      const alive = (await db.inbox.toArray()).filter((row) => !row.deletedAt);
+      expect(alive).toHaveLength(2);
+    });
+
+    const split = (await db.inbox.toArray()).filter((row) => !row.deletedAt);
+    expect(split.map((row) => row.rawText).sort()).toEqual(
+      ["明天 交作业 #作业", "周五 开会 在教三"].sort(),
+    );
+    expect(split.every((row) => row.status === "pending")).toBe(true);
+    // 第一条沿用原 id
+    expect(split.some((row) => row.id === item.id)).toBe(true);
+    // 各自重新解析：标签只属于第一条
+    const withTag = split.find((row) => row.rawText.includes("#作业"));
+    expect(withTag?.parsed?.tags).toEqual(["作业"]);
+
+    // 撤销：回到一条多行记录
+    await user.click(await screen.findByRole("button", { name: "撤销" }));
+    await waitFor(async () => {
+      const alive = (await db.inbox.toArray()).filter((row) => !row.deletedAt);
+      expect(alive).toHaveLength(1);
+      expect(alive[0]?.rawText).toBe("1. 明天 交作业 #作业\n2. 周五 开会 在教三");
+    });
+  });
+
+  it("无编号的多行 → 只给「按行拆分」；单行条目不给拆分入口", async () => {
+    const user = userEvent.setup();
+    await seedAt("买牛奶\n交电费", 1_000_000);
+    renderBoard();
+
+    await user.click(await screen.findByRole("button", { name: "更多操作" }));
+    expect(screen.getByRole("button", { name: "按行拆分" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "按编号拆分" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "按行拆分" }));
+
+    await waitFor(async () => {
+      const alive = (await db.inbox.toArray()).filter((row) => !row.deletedAt);
+      expect(alive).toHaveLength(2);
+    });
+    expect(
+      (await db.inbox.toArray())
+        .filter((row) => !row.deletedAt)
+        .map((row) => row.rawText)
+        .sort(),
+    ).toEqual(["买牛奶", "交电费"].sort());
+  });
+
+  it("单行条目没有拆分入口", async () => {
+    const user = userEvent.setup();
+    await seedAt("就一句话", 1_000_000);
+    renderBoard();
+
+    await user.click(await screen.findByRole("button", { name: "更多操作" }));
+    expect(screen.getByRole("button", { name: "编辑原文" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "按行拆分" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "按编号拆分" })).not.toBeInTheDocument();
   });
 });
 

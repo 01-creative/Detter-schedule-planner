@@ -223,7 +223,8 @@ function extractTime(sc: TextScanner, now: number): TimeExtraction {
   const out = emptyTime();
 
   /* 1) 相对时间：两小时后 / 30分钟后 / 3天后 */
-  const relRe = /(\d{1,3}|[零〇一二两三四五六七八九十]{1,3})\s*个?\s*(分钟|小时|钟头|天|周|星期)(?:之)?后/;
+  const relRe =
+    /(\d{1,3}|[零〇一二两三四五六七八九十]{1,3})\s*个?\s*(分钟|小时|钟头|天|周|星期)(?:之)?后/;
   const rel = relRe.exec(sc.text);
   if (rel && sc.isFree(rel.index, rel.index + rel[0].length)) {
     const n = parseCjkNumber(rel[1]!) ?? 0;
@@ -268,7 +269,8 @@ function extractTime(sc: TextScanner, now: number): TimeExtraction {
   }
 
   /* 4) 3点 / 3点半 / 3点20 / 三点 */
-  const cnRe = /(?<![\d零〇一二两三四五六七八九十])(\d{1,2}|[零〇一二两三四五六七八九十]{1,3})\s*(?:点|時|时)\s*(半|\d{1,2}\s*分?)?/;
+  const cnRe =
+    /(?<![\d零〇一二两三四五六七八九十])(\d{1,2}|[零〇一二两三四五六七八九十]{1,3})\s*(?:点|時|时)\s*(半|\d{1,2}\s*分?)?/;
   const cn = cnRe.exec(sc.text);
   if (cn && sc.isFree(cn.index, cn.index + cn[0].length)) {
     const h = parseCjkNumber(cn[1]!);
@@ -313,7 +315,10 @@ export function parseQuickCapture(raw: string, ctx: ParseContext = {}): ParsedDr
   const sc = new TextScanner(text);
   const matches: ParsedDraft["matches"] = [];
 
-  const record = (kind: ParsedDraft["matches"][number]["kind"], m: { index?: number; 0: string }): void => {
+  const record = (
+    kind: ParsedDraft["matches"][number]["kind"],
+    m: { index?: number; 0: string },
+  ): void => {
     const start = m.index ?? 0;
     matches.push({ kind, text: m[0], start, end: start + m[0].length });
   };
@@ -540,4 +545,111 @@ export function summarizeDraft(draft: ParsedDraft): string {
   if (draft.goalTitle) parts.push(`@${draft.goalTitle}`);
   if (draft.location) parts.push(`在${draft.location}`);
   return parts.join(" ");
+}
+
+/* -------------------------------------------------------------------------- */
+/*                              多行粘贴的智能切分                              */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * 一行开头的「编号 / 项目符号」。命中即视为**一条新记录的起点**。
+ *
+ * 宁可少认也不多认：误判的代价是把一句话劈成两条（用户还得合并回去），
+ * 所以两处刻意收紧：
+ *   - `1.5 小时` 这种小数后面跟数字的不算编号（点号必须不紧跟数字）；
+ *   - `-` / `*` / `+` 后面必须跟空白才算项目符号，避免吃掉 `well-known`、`**加粗**`。
+ * 中文编号只认到「百」位且必须跟分隔符，`十分重要` 不会被切开。
+ */
+const LINE_MARKERS: readonly RegExp[] = [
+  /^\s*(\d{1,2})\s*(?:[.．](?!\s*\d)|[、)）])\s*/,
+  /^\s*[（(]\s*(?:\d{1,2}|[一二三四五六七八九十百]{1,4})\s*[）)]\s*/,
+  /^\s*([一二三四五六七八九十百]{1,4})\s*[、.．)）]\s*/,
+  /^\s*[-*+]\s+/,
+  /^\s*[•·▪◦●]\s*/,
+];
+
+/** 命中时返回标记的长度（用于把 "1. " 从内容里剥掉），未命中返回 null。 */
+export function matchLineMarker(line: string): number | null {
+  for (const pattern of LINE_MARKERS) {
+    const match = pattern.exec(line);
+    if (match) return match[0].length;
+  }
+  return null;
+}
+
+export interface SplitCaptureOptions {
+  /**
+   * 是否把编号/项目符号从每条内容里剥掉，默认 true。
+   * 剥掉之后 `1. 交作业` 落库成 `交作业`，收件箱里看到的是内容而不是清单序号。
+   */
+  stripMarker?: boolean;
+}
+
+function isBlank(line: string): boolean {
+  return line.trim().length === 0;
+}
+
+/**
+ * 把一段多行文本切成「多条记录」的文本块。纯函数，不依赖 DOM、不做解析。
+ *
+ * 规则（用户反馈的核心：「换行就被拆成两条」必须修掉）：
+ *   1. **有编号行**（`1.` / `1、` / `1)` / `（1）` / `一、` / `-` / `•` / `*`）
+ *      → 每个编号项一条；编号项内部不带编号的多行属于同一条（空行则结束当前项）；
+ *      编号之前若还有引言（通知抬头）、编号之后另起一段的补充，各自单独成一条 —— 绝不丢内容。
+ *   2. **没有编号但有空行** → 每个空行分隔的段落一条（段内换行保留）。
+ *   3. **既没有编号也没有空行** → 整段算一条（不再按行拆）。
+ *   4. 单行 → 一条；纯空白 → 空数组。
+ *
+ * 每条内部只保留非空行（用 `\n` 连接），首尾空白由各条自己 trim。
+ */
+export function splitCaptureText(raw: string, options: SplitCaptureOptions = {}): string[] {
+  const stripMarker = options.stripMarker ?? true;
+  const text = (raw ?? "").replace(/\r\n?/g, "\n").trim();
+  if (!text) return [];
+
+  const lines = text.split("\n");
+  const markers = lines.map((line) => matchLineMarker(line));
+  const numbered = markers.some((length) => length !== null);
+
+  const blocks: string[] = [];
+  let current: string[] = [];
+
+  const flush = (): void => {
+    const kept = current.map((line) => line.trim()).filter((line) => line.length > 0);
+    if (kept.length > 0) blocks.push(kept.join("\n"));
+    current = [];
+  };
+
+  if (numbered) {
+    for (let index = 0; index < lines.length; index += 1) {
+      const line = lines[index]!;
+      const marker = markers[index] ?? null;
+      if (marker === null) {
+        // 空行也算一条的边界（清单结束后另起一段的「总结」不会被并进最后一项）
+        if (isBlank(line)) {
+          flush();
+          continue;
+        }
+        // 编号项内部的多行：属于当前这一条
+        current.push(line);
+        continue;
+      }
+      // 新的编号项：先把上一条收掉（编号前的引言也在这里独立成条）
+      flush();
+      current.push(stripMarker ? line.slice(marker) : line);
+    }
+    flush();
+  } else {
+    // 没有编号：空行分段，每段一条；段内换行原样保留
+    for (const line of lines) {
+      if (isBlank(line)) {
+        flush();
+        continue;
+      }
+      current.push(line);
+    }
+    flush();
+  }
+
+  return blocks;
 }

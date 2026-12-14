@@ -131,7 +131,7 @@ export function BoardStatsBar({
           size="icon"
           variant="ghost"
           className="hidden lg:inline-flex"
-          aria-label={goalRailCollapsed ? "展开目标栏" : "收起目标栏"}
+          aria-label={goalRailCollapsed ? "展开工作项栏" : "收起工作项栏"}
           aria-pressed={!goalRailCollapsed}
           onClick={onToggleGoalRail}
         >
@@ -146,7 +146,7 @@ export function BoardStatsBar({
           size="icon"
           variant="ghost"
           className="lg:hidden"
-          aria-label="打开目标栏"
+          aria-label="打开工作项栏"
           onClick={onOpenGoalRail}
         >
           <Target className="size-4" aria-hidden="true" />

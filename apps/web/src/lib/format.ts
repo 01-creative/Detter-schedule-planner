@@ -77,6 +77,12 @@ export function formatDurationMinutes(minutes: number | null | undefined): strin
   return rest === 0 ? `${hours}小时` : `${hours}小时${rest}分`;
 }
 
+/** 11-20（卡片上的紧凑日期，不带年份） */
+export function formatShortDate(ts: number): string {
+  const date = new Date(ts);
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
 /** 刚刚 / 12分钟前 / 3小时前 / 昨天 / 11-20 */
 export function formatRelative(ts: number, now: number = Date.now()): string {
   const diff = differenceInMinutes(now, ts);

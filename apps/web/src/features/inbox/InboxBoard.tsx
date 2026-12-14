@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, Inbox, ListChecks } from "lucide-react";
-import type { InboxItem, Task } from "@detter/shared";
+import { ChevronDown, Inbox, ListChecks, Merge } from "lucide-react";
+import type { InboxItem, SplitMode } from "@detter/shared";
 import { Button, Dialog, cn, useToast } from "@detter/ui";
 import { EmptyState } from "@/components/common/EmptyState";
 import { LoadingState } from "@/components/common/LoadingState";
@@ -14,10 +14,12 @@ import {
   archiveItem,
   archiveMany,
   draftOf,
+  mergeItems,
   removeItem,
   reparseItem,
   restoreItem,
   revertTask,
+  splitItem,
   triageItem,
   triageMany,
 } from "./actions";
@@ -202,10 +204,60 @@ export function InboxBoard() {
     [toast],
   );
 
+  /** 拆分：把一条多行记录拆成 N 条。撤销 = 删掉新条目 + 把原条目写回原样。 */
+  const handleSplit = useCallback(
+    async (item: InboxItem, mode: SplitMode) => {
+      setBusy(true);
+      const original = { ...item };
+      try {
+        const result = await splitItem(item, mode);
+        offerUndo(
+          `已把「${short(item.rawText)}」拆成 ${result.created.length + 1} 条`,
+          async () => {
+            for (const row of result.created) await removeItem(row);
+            await restoreItem(original);
+          },
+        );
+      } catch (error) {
+        toast({
+          title: mode === "numbering" ? "这条没法按编号拆" : "这条没法按行拆",
+          description: error instanceof Error ? error.message : "原文没有变化",
+          tone: "danger",
+        });
+      } finally {
+        setBusy(false);
+      }
+    },
+    [offerUndo, toast],
+  );
+
   const selectedItems = useMemo(
     () => pending.filter((item) => selected.includes(item.id)),
     [pending, selected],
   );
+
+  /** 合并：选中 2 条以上 → 一条。撤销 = 把每条各自写回拆分前的样子。 */
+  const handleMerge = useCallback(async () => {
+    if (selectedItems.length < 2) return;
+    setBusy(true);
+    const originals = selectedItems.map((item) => ({ ...item }));
+    try {
+      const merged = await mergeItems(originals);
+      offerUndo(`已把 ${originals.length} 条合并成「${short(merged.rawText)}」`, async () => {
+        for (const original of originals) await restoreItem(original);
+      });
+      setSelected([]);
+      setSelectMode(false);
+    } catch (error) {
+      toast({
+        title: "合并失败",
+        description: error instanceof Error ? error.message : "这几条没有变",
+        tone: "danger",
+      });
+    } finally {
+      setBusy(false);
+    }
+  }, [selectedItems, offerUndo, toast]);
 
   const runTriageAll = useCallback(
     async (list: InboxItem[]) => {
@@ -263,9 +315,7 @@ export function InboxBoard() {
       current.includes(id) ? current.filter((value) => value !== id) : [...current, id],
     );
 
-  const triageTargetSuggestion = triageTarget
-    ? suggestGoal(triageTarget.rawText, goals)
-    : null;
+  const triageTargetSuggestion = triageTarget ? suggestGoal(triageTarget.rawText, goals) : null;
 
   return (
     <div className="mx-auto w-full max-w-3xl">
@@ -301,9 +351,7 @@ export function InboxBoard() {
                 // 命中区 44 高（视觉 24）：上下各借 10px，落到筛选行 8px 的行间距里；
                 // 左右各借 2px，吃掉 gap-1 的一半，彼此不重叠。
                 "after:absolute after:-inset-y-2.5 after:-inset-x-0.5 after:content-['']",
-                filter === value
-                  ? "bg-accent-soft text-accent"
-                  : "text-ink-500 hover:text-ink-900",
+                filter === value ? "bg-accent-soft text-accent" : "text-ink-500 hover:text-ink-900",
               )}
             >
               {FILTER_LABEL[value]}
@@ -350,6 +398,16 @@ export function InboxBoard() {
             {selected.length === pending.length ? "取消全选" : "全选"}
           </button>
           <div className="ml-auto flex items-center gap-2">
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={selectedItems.length < 2 || busy}
+              onClick={() => void handleMerge()}
+              leftIcon={<Merge className="size-3.5" aria-hidden="true" />}
+              title={selectedItems.length < 2 ? "选中 2 条以上才能合并" : "按记录顺序拼成一条"}
+            >
+              合并为一条
+            </Button>
             <Button
               size="sm"
               variant="ghost"
@@ -425,6 +483,7 @@ export function InboxBoard() {
                         onDelete={() => void handleDelete(item)}
                         onRestore={() => void handleRestore(item)}
                         onSaveText={(text) => handleSaveText(item, text)}
+                        onSplit={(mode) => void handleSplit(item, mode)}
                       />
                     );
                   })}
@@ -472,6 +531,7 @@ export function InboxBoard() {
                       onDelete={() => void handleDelete(item)}
                       onRestore={() => void handleRestore(item)}
                       onSaveText={(text) => handleSaveText(item, text)}
+                      onSplit={() => undefined}
                     />
                   );
                 })}

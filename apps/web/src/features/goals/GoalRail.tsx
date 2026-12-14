@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
-import { ChevronDown, Layers, Plus } from "lucide-react";
+import { Plus, X } from "lucide-react";
 import type { Goal, GoalKind, Quadrant, Task } from "@detter/shared";
 import { QUADRANT_META } from "@detter/shared";
 import { Button, Tabs, cn, useToast } from "@detter/ui";
@@ -25,14 +25,20 @@ import {
 } from "./rules";
 
 /**
- * 右侧目标栏（320px，桌面常驻；平板/手机由 GoalRailShell 装进抽屉）。
+ * 「目标面板」：右栏顶部「目标」按钮打开的抽屉内容。
  *
- * 数据全部来自 Dexie 的实时查询：任务完成 → 进度环立刻动；
- * 拖一个目标到象限 → 这一栏的马上升级成「1 项」。
+ * 这里放的是**原来那一栏目标的全部功能**（分类 tab、进度环、拖到象限建任务、
+ * 上下重排、铺开模板、里程碑、删除目标但保留任务），一个都没丢。
+ *
+ * 它不再是平面右侧的常驻栏：常驻位置让给了「工作项」逐点卡片，
+ * 因为用户每天真正要动的是点，而目标是低频的整理动作。
+ *
+ * 注意抽屉是**非模态**的：没有背板遮罩，所以「从抽屉里把目标拖到平面上」仍然可行
+ * （落点判定靠 elementFromPoint，遮罩会挡住它）。
  */
 export interface GoalRailProps {
-  onCollapse?: () => void;
-  embedded?: boolean;
+  /** 关闭抽屉；不传则不渲染关闭按钮（用于将来嵌入别处） */
+  onClose?: () => void;
   className?: string;
 }
 
@@ -48,7 +54,7 @@ const EMPTY_HINT: Record<GoalKind, string> = {
   template: "还没有模板。把重复发生的一套流程存成模板。",
 };
 
-export function GoalRail({ onCollapse, embedded = false, className }: GoalRailProps) {
+export function GoalRail({ onClose, className }: GoalRailProps) {
   const goals = useBoardGoals();
   const { data: tasks } = useBoardTasks();
   const { startGoalDrag, isClickSuppressed } = useQuadrantDrag();
@@ -61,13 +67,9 @@ export function GoalRail({ onCollapse, embedded = false, className }: GoalRailPr
   const [templateGoal, setTemplateGoal] = useState<Goal | null>(null);
   /** 待确认删除的目标 */
   const [deleteTarget, setDeleteTarget] = useState<Goal | null>(null);
-  /** 「未关联目标」是否展开 */
-  const [unlinkedOpen, setUnlinkedOpen] = useState(false);
   const listRef = useRef<HTMLUListElement>(null);
 
   const tasksByGoal = useMemo(() => groupTasksByGoal(tasks), [tasks]);
-  const unlinkedTasks = useMemo(() => tasks.filter((task) => !task.goalId), [tasks]);
-  const unlinkedCount = unlinkedTasks.length;
   const visible = useMemo(() => goalsOfKind(goals, tab), [goals, tab]);
   const tabCounts = useMemo(
     () => ({
@@ -162,31 +164,21 @@ export function GoalRail({ onCollapse, embedded = false, className }: GoalRailPr
   }, []);
 
   return (
-    <div
-      className={cn(
-        "flex min-h-0 flex-col",
-        embedded
-          ? "gap-2"
-          : "h-full rounded-xl border border-border bg-surface p-3 shadow-1",
-        className,
-      )}
-    >
+    <div className={cn("flex h-full min-h-0 flex-col gap-2", className)}>
       <div className="flex shrink-0 items-center gap-2">
         <h2 className="text-h2 text-ink-900">目标</h2>
         <span className="tabular rounded-full bg-surface-sunken px-1.5 text-micro text-ink-500">
           {goals.length}
         </span>
-        <p className="ml-1 hidden min-w-0 flex-1 truncate text-micro text-ink-300 xl:block">
-          拖到象限即建任务
-        </p>
-        {onCollapse && (
+        <p className="ml-1 min-w-0 flex-1 truncate text-micro text-ink-300">拖到象限即建任务</p>
+        {onClose && (
           <button
             type="button"
-            onClick={onCollapse}
-            aria-label="收起目标栏"
-            className="ml-auto inline-flex size-7 items-center justify-center rounded-md text-ink-300 transition-colors duration-[var(--dur-1)] hover:bg-surface-sunken hover:text-ink-700"
+            onClick={onClose}
+            aria-label="关闭目标面板"
+            className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-ink-300 transition-colors duration-[var(--dur-1)] hover:bg-surface-sunken hover:text-ink-700"
           >
-            <Layers className="size-3.5" aria-hidden="true" />
+            <X className="size-4" aria-hidden="true" />
           </button>
         )}
       </div>
@@ -203,12 +195,7 @@ export function GoalRail({ onCollapse, embedded = false, className }: GoalRailPr
         }))}
       />
 
-      <div
-        className={cn(
-          "mt-1 min-h-0 pr-0.5",
-          embedded ? "max-h-[54dvh] flex-none overflow-y-auto" : "flex-1 overflow-y-auto",
-        )}
-      >
+      <div className="min-h-0 flex-1 overflow-y-auto pr-0.5">
         <ul ref={listRef} className="space-y-1.5">
           {visible.map((goal) => {
             const goalTasks = tasksByGoal.get(goal.id) ?? [];
@@ -241,53 +228,9 @@ export function GoalRail({ onCollapse, embedded = false, className }: GoalRailPr
             <p className="text-micro text-ink-500">{EMPTY_HINT[tab]}</p>
           </div>
         )}
-
-        {/*
-         * 「未关联」这一桶是为了让平面上的点能对上账：
-         * 上面每张卡只显示挂了目标的点，剩下的灰点如果没有任何地方交代，
-         * 用户就会觉得「我明明有一屏任务，右边怎么什么都没有」。
-         */}
-        {unlinkedCount > 0 && (
-          <div className="mt-2 rounded-lg border border-dashed border-border-strong">
-            <button
-              type="button"
-              onClick={() => setUnlinkedOpen((open) => !open)}
-              aria-expanded={unlinkedOpen}
-              className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left"
-            >
-              <span className="size-1.5 shrink-0 rounded-full bg-ink-300" aria-hidden="true" />
-              <span className="min-w-0 flex-1 truncate text-caption text-ink-500">未关联目标</span>
-              <span className="tabular shrink-0 text-micro text-ink-300">{unlinkedCount} 项</span>
-              <ChevronDown
-                className={cn(
-                  "size-3.5 shrink-0 text-ink-300 transition-transform duration-[var(--dur-1)]",
-                  unlinkedOpen && "rotate-180",
-                )}
-                aria-hidden="true"
-              />
-            </button>
-            {unlinkedOpen && (
-              <ul className="space-y-0.5 border-t border-border px-2.5 py-1.5">
-                {unlinkedTasks.slice(0, 12).map((task) => (
-                  <li key={task.id} className="truncate text-micro text-ink-500">
-                    · {task.title}
-                  </li>
-                ))}
-                {unlinkedTasks.length > 12 && (
-                  <li className="text-micro text-ink-300">还有 {unlinkedTasks.length - 12} 条…</li>
-                )}
-              </ul>
-            )}
-          </div>
-        )}
-        {unlinkedCount > 0 && (
-          <p className="mt-1 px-1 text-micro text-ink-300">
-            这些点还没挂目标：在任务详情里选一个，或把目标拖到平面上。
-          </p>
-        )}
       </div>
 
-      <div className="mt-2 shrink-0 border-t border-border pt-2">
+      <div className="mt-1 shrink-0 border-t border-border pt-2">
         <Button
           variant="secondary"
           size="sm"
@@ -311,7 +254,7 @@ export function GoalRail({ onCollapse, embedded = false, className }: GoalRailPr
           if (!open) setDeleteTarget(null);
         }}
         title={deleteTarget ? `删除目标「${deleteTarget.title}」？` : "删除目标？"}
-        description="目标下的任务会保留，只是不再关联它；它们会出现在「未关联目标」里，可以再挂到别的目标上。"
+        description="目标下的任务会保留，只是不再关联它；它们仍会以自己的卡片出现在「工作项」里。"
         confirmLabel="删除"
         tone="danger"
         onConfirm={() => {

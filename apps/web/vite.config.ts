@@ -36,7 +36,12 @@ function precacheManifest(): Plugin {
  * 开发服务器把 /api 代理到本地后端（8787），这样浏览器里只有 5173 一个源，
  * Cookie 会话、CSRF 头都不需要处理跨域，和线上同源部署的行为保持一致。
  * 后端没起的时候只是代理 502，前端按「离线」降级，不会崩。
+ *
+ * /ai、/llms.txt、/.well-known 也要代理：设置页生成的「发给 AI 的链接」与站点同源，
+ * 开发时点开它应该能拿到后端那份说明，而不是 Vite 的 404。
  */
+const API_TARGET = process.env.DETTER_API_TARGET ?? "http://127.0.0.1:8787";
+
 export default defineConfig({
   plugins: [react(), tailwindcss(), precacheManifest()],
   resolve: {
@@ -59,7 +64,7 @@ export default defineConfig({
     proxy: {
       "/api": {
         // 允许用环境变量改后端地址（本机 8787 常被别的服务占用时很有用）
-        target: process.env.DETTER_API_TARGET ?? "http://127.0.0.1:8787",
+        target: API_TARGET,
         changeOrigin: false,
         // 后端没起时不要挂住请求：立刻回 502，前端据此进入「离线」而不是转圈
         configure: (proxy) => {
@@ -78,6 +83,10 @@ export default defineConfig({
           });
         },
       },
+      // 设置页「把这条链接发给 AI」：开发时点开也能拿到后端说明
+      "/ai": { target: API_TARGET, changeOrigin: false },
+      "/llms.txt": { target: API_TARGET, changeOrigin: false },
+      "/.well-known": { target: API_TARGET, changeOrigin: false },
     },
   },
   build: {

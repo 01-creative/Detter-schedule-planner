@@ -178,6 +178,8 @@ export interface CommandContext {
 
 export interface CommandDefinition<I> {
   readonly name: string;
+  /** 一句话说明（供 /llms.txt 等「机器可读的能力清单」生成，不参与执行业务逻辑） */
+  readonly summary: string;
   readonly input: ZodType<I, z.ZodTypeDef, unknown>;
   /** 需要预读哪些实体（默认不读） */
   readonly reads: (input: I) => readonly CommandRead[];
@@ -189,6 +191,7 @@ export interface CommandDefinition<I> {
 
 export interface DefineCommandOptions<I> {
   name: string;
+  summary?: string;
   input: ZodType<I, z.ZodTypeDef, unknown>;
   reads?: (input: I) => readonly CommandRead[];
   plan: (input: I, ctx: CommandContext) => CommandPlan;
@@ -198,6 +201,7 @@ export interface DefineCommandOptions<I> {
 export function defineCommand<I>(options: DefineCommandOptions<I>): CommandDefinition<I> {
   return {
     name: options.name,
+    summary: options.summary ?? "",
     input: options.input,
     reads: options.reads ?? (() => []),
     plan: options.plan,

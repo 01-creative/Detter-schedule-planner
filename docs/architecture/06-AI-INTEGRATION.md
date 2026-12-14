@@ -24,6 +24,27 @@ Authorization: Bearer dtk_<8位prefix>_<32位secret>
 - 可设置过期时间；列表里能看到 `lastUsedAt`（发现异常立刻吊销）。
 - 所有写操作进 `audit_log`，actor 记为 `apikey:<prefix>`。
 
+### 1.1 一条链接接入（把网址发给 AI）
+
+目标：在任意对话里想让 AI 记一笔时，只发一条链接；AI 打开后自己就知道地址、密钥和用法。
+
+| 端点 | 鉴权 | 内容 |
+| --- | --- | --- |
+| `GET /llms.txt` | 无 | 纯文本说明；命令清单由 `COMMANDS` 注册表生成 |
+| `GET /.well-known/detter.json` | 无 | 同内容的 JSON 结构（机器读） |
+| `GET /ai?k=<api-key>` | 密钥（无效/过期 → 401） | Markdown；示例里的 base URL 与 key 已填好 |
+| `GET /`（`Accept: text/markdown`） | 无 | 公开版说明；浏览器看到的仍是正常页面 |
+
+规则：
+
+- 公开端点只讲「怎么用」，不含密钥、用户名、任务数据；连密钥形态（`dtk_`）都不出现。
+- `/ai` 按 IP 每分钟最多 30 次（`ai_access_hits` 表），响应 `Cache-Control: no-store`、
+  `Referrer-Policy: no-referrer`；查询串不写日志。
+- 命令说明来自每条命令的 `summary`，参数从它的 zod schema 推导；新增命令只改注册表，
+  公开说明自动跟上（`describeCommands()`）。
+- 设置页「设置 → AI 接入 → 把这条链接发给 AI」：新建密钥后生成 `https://你的域名/ai?k=<新密钥>`，
+  一键复制给 AI。
+
 ---
 
 ## 2. 上下文包（Context Pack）

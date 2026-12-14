@@ -124,7 +124,21 @@ y = (q1|q2) ? posY*0.5     : 0.5 + posY*0.5
 
 一个常见组合：OKR「Q4 提升英语」→ KR「每周 5 次听力」；KPI「每周专注时长 ≥ 10h」由番茄钟自动汇总。
 
-### 3.6 设置项
+### 3.6 任务颜色 `color`（P1「每个点一张卡」）
+
+`Task.color: string | null`，默认 `null`。迁移：`apps/api/migrations/0005_task_color.sql`（`tasks.color TEXT`）。
+
+取色优先级只有一条，写在 `apps/web/src/lib/task-color.ts`：
+
+```
+task.color  →  goal.color  →  #94a3b8（默认灰）
+```
+
+为什么颜色必须挂在 Task 上而不是只靠 Goal：右键新建的点通常没有目标，
+但它同样要能从右侧卡片上改颜色；如果颜色只存在于 Goal，
+「没有目标的点」就永远只能是灰的，也就退回了「没有交互价值」的老问题。
+
+### 3.7 设置项
 
 `settings` 是 `key/value` 表，`value` 为任意 JSON。约定键：
 
@@ -154,7 +168,7 @@ courses.homeworkReminder  {enabled:true, weekday:7, time:"20:00"}  每周作业�
 
 | 表 | 投影列 |
 | --- | --- |
-| `tasks` | status, quadrant, kind, goal_id, start_at, due_at, completed_at |
+| `tasks` | status, quadrant, kind, goal_id, start_at, due_at, completed_at, color |
 | `goals` | status, kind, sort_index |
 | `inbox_items` | status, captured_at |
 | `okrs` | period, period_start, status |

@@ -54,6 +54,17 @@ export function buildMcpConfig(apiKey: string): string {
 
 export const MCP_KEY_PLACEHOLDER = "dtk_xxxxxxxx_yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy";
 
+/**
+ * 「把这条链接发给 AI」里的链接。
+ *
+ * 与站点同源：生产由同一个 Node 进程托管前端与 API；开发时 Vite 把 /ai 代理到后端。
+ * 链接里带的是密钥明文，只在创建成功后的内存里存在。
+ */
+export function aiAccessUrl(apiKey: string): string {
+  if (typeof window === "undefined") return `/ai?k=${encodeURIComponent(apiKey)}`;
+  return `${window.location.origin}/ai?k=${encodeURIComponent(apiKey)}`;
+}
+
 /** 上下文包 markdown 不是 JSON 信封，单独用 fetch 取纯文本。 */
 export async function fetchContextPackMarkdown(range: ContextRange): Promise<string> {
   const response = await fetch(`/api/v1/context/pack?range=${range}&format=markdown`, {

@@ -1,0 +1,126 @@
+import { describe, expect, it, vi } from "vitest";
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { TaskSchema } from "@detter/shared";
+import type { Task } from "@detter/shared";
+import { WorkItemCard } from "../WorkItemCard";
+
+/**
+ * 一张工作项卡就是平面上的一个点。
+ *
+ * 这里锁的是用户原话里「纯列出来没有任何交互价值」的反面：
+ * 同一张卡里必须同时给出颜色、坐标数值、截止与创建日期，并且每个入口都通。
+ *
+ * 特别地：**没有目标的任务（右键新建的那种）走完全一样的渲染路径**，
+ * 不存在「无对应目标 → 缩成一行」的分支。
+ */
+
+function makeTask(overrides: Record<string, unknown> = {}): Task {
+  return TaskSchema.parse({
+    id: "task-1",
+    title: "交高数作业",
+    createdAt: new Date(2026, 10, 20, 9).getTime(), // 11-20
+    updatedAt: 1,
+    posX: 0.72,
+    posY: 0.2,
+    // 坐标与象限必须自洽：resolvePlanePoint 对旧数据会按 quadrant 做一次兼容换算
+    quadrant: 1,
+    ...overrides,
+  });
+}
+
+function renderCard(task: Task, overrides: Record<string, unknown> = {}) {
+  const handlers = {
+    onOpen: vi.fn(),
+    onOpenCoordinates: vi.fn(),
+    onSetColor: vi.fn(),
+    onToggleDone: vi.fn(),
+    onDelete: vi.fn(),
+    onLinkGoal: vi.fn(),
+  };
+  const view = render(
+    <WorkItemCard task={task} goal={null} {...handlers} {...overrides} />,
+  );
+  return { ...view, ...handlers };
+}
+
+describe("WorkItemCard", () => {
+  it("没有目标的任务也有完整一张卡：颜色点 + 标题 + 坐标 + 两个日期", () => {
+    const task = makeTask({
+      goalId: null,
+      color: null,
+      dueAt: new Date(2026, 11, 28, 18).getTime(), // 12-28
+    });
+    renderCard(task);
+
+    expect(screen.getByRole("button", { name: "交高数作业" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "设置「交高数作业」的颜色" })).toBeInTheDocument();
+    expect(screen.getByText("紧急 0.72 · 重要 0.80")).toBeInTheDocument();
+    expect(screen.getByText("截止 12-28")).toBeInTheDocument();
+    expect(screen.getByText("创建 11-20")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "「交高数作业」更多操作" })).toBeInTheDocument();
+  });
+
+  it("没有截止日期时只显示创建日期", () => {
+    renderCard(makeTask({ dueAt: null }));
+    expect(screen.queryByText(/截止/)).toBeNull();
+    expect(screen.getByText("创建 11-20")).toBeInTheDocument();
+  });
+
+  it("标题点击打开详情，数值行点击打开精确坐标", async () => {
+    const task = makeTask();
+    const { onOpen, onOpenCoordinates } = renderCard(task);
+
+    await userEvent.click(screen.getByRole("button", { name: "交高数作业" }));
+    expect(onOpen).toHaveBeenCalledWith(task);
+
+    await userEvent.click(screen.getByRole("button", { name: "设置「交高数作业」的精确坐标" }));
+    expect(onOpenCoordinates).toHaveBeenCalledWith(task);
+  });
+
+  it("点颜色点弹出色板，选一色写回 task.color", async () => {
+    const task = makeTask();
+    const { onSetColor } = renderCard(task);
+
+    await userEvent.click(screen.getByRole("button", { name: "设置「交高数作业」的颜色" }));
+    await userEvent.click(screen.getByRole("button", { name: "颜色 #10B981" }));
+    expect(onSetColor).toHaveBeenCalledWith(task, "#10B981");
+  });
+
+  it("色板里的「跟随目标」把颜色清成 null", async () => {
+    const task = makeTask({ color: "#EF4444" });
+    const { onSetColor } = renderCard(task);
+
+    await userEvent.click(screen.getByRole("button", { name: "设置「交高数作业」的颜色" }));
+    await userEvent.click(screen.getByRole("button", { name: /跟随目标/ }));
+    expect(onSetColor).toHaveBeenCalledWith(task, null);
+  });
+
+  it("右下角菜单：完成 / 关联目标 / 删除都走回调", async () => {
+    const task = makeTask();
+    const { onToggleDone, onLinkGoal, onDelete } = renderCard(task);
+
+    await userEvent.click(screen.getByRole("button", { name: "「交高数作业」更多操作" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "完成" }));
+    expect(onToggleDone).toHaveBeenCalledWith(task);
+
+    await userEvent.click(screen.getByRole("button", { name: "「交高数作业」更多操作" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "关联目标…" }));
+    expect(onLinkGoal).toHaveBeenCalledWith(task);
+
+    await userEvent.click(screen.getByRole("button", { name: "「交高数作业」更多操作" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "删除" }));
+    expect(onDelete).toHaveBeenCalledWith(task);
+  });
+
+  it("已完成的任务：菜单里是「取消完成」，标题划线", () => {
+    renderCard(makeTask({ status: "done", completedAt: 1 }));
+    expect(screen.getByRole("button", { name: "交高数作业" }).className).toContain("line-through");
+  });
+
+  it("左侧竖条用象限色，用来区分 Q1..Q4", () => {
+    const { container } = renderCard(makeTask({ posX: 0.72, posY: 0.2 }));
+    const item = container.querySelector("[data-work-item='task-1']");
+    expect(item?.getAttribute("data-quadrant")).toBe("1");
+  });
+});

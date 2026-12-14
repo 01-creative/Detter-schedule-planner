@@ -8,6 +8,7 @@ import type { Goal, Quadrant, Task } from "@detter/shared";
 import { QUADRANT_META } from "@detter/shared";
 import { cn } from "@detter/ui";
 import { formatWhen } from "@/lib/format";
+import { resolveTaskColor } from "@/lib/task-color";
 import type { PlaneLabelLayout } from "./types";
 import type { PlanePoint } from "./geometry";
 
@@ -36,8 +37,12 @@ export interface PlaneTaskMarkerProps {
   onHover: (task: Task | null) => void;
 }
 
-function markerColor(goal: Goal | null): string {
-  return goal?.color ?? "#94a3b8";
+/**
+ * 圆点颜色：任务自己的 color 优先，其次所属目标，最后默认灰。
+ * 顺序写在 `@/lib/task-color` 里，右栏卡片用的是同一个函数。
+ */
+function markerColor(task: Task, goal: Goal | null): string {
+  return resolveTaskColor(task, goal);
 }
 
 function taskMeta(task: Task, goal: Goal | null): string {
@@ -68,7 +73,7 @@ export function PlaneTaskMarker({
 }: PlaneTaskMarkerProps) {
   const done = task.status === "done";
   const dropped = task.status === "dropped";
-  const color = markerColor(goal);
+  const color = markerColor(task, goal);
   const importance = 1 - point.y;
   const meta = taskMeta(task, goal);
   const labelCls = cn(
