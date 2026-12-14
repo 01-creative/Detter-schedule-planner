@@ -90,7 +90,9 @@ import { useSnapToGrid } from "./useMindmapSettings";
  * | Shift + 拖节点 | 整棵子树一起平移，相对位置不变（与「以前拖没拖过」无关） |
  * | 左键拖背景 | 框选；Shift 加选；点空白取消选择 |
  * | 拖已多选的任一节点 | 整组（各选中节点的子树并集）一起平移 |
- * | 右键拖背景 | 平移画布（不弹菜单）；右键点一下 | 保留浏览器原菜单 |
+ * | 左键拖空白 | 平移画布 |
+ * | Shift + 左键拖空白 | 框选，选中多个节点后一起拖动 |
+ * | 右键拖背景 | 兼容保留（Edge 的鼠标手势会抢走，见 beginButtonPan 注释） |
  * | 空格 + 拖 / 双指 / 滚轮 | 平移 / 缩放（沿用旧行为） |
  *
  * 拖动期间只改 DOM 的 `style.transform`（不触发 React 渲染），松手才落库；
@@ -791,26 +793,29 @@ export function MindMapStage({
   );
 
   /**
-   * 右键拖背景 = 平移画布；右键「点一下」= 放行浏览器原生菜单。
+   * 平移画布。左键拖空白、中键拖、右键拖（未开浏览器手势时）都走这里。
    *
-   * 这里不能用「拖动结束后再吃掉 contextmenu」的写法：`contextmenu` 的派发时机
-   * 各平台不一样（Chromium 多数在 pointerup 之后，但 Windows 触控板、部分 Linux
-   * 与 macOS 配置会在**按下时**就派发）。一旦它先到，拖动过程中就会弹出原生菜单、
-   * 或者被系统当成手势吃掉指针事件，表现为「右键一拖就触发手势」。
+   * 关于右键：Edge 的「鼠标手势」把右键拖动抢成了前进/后退，那个手势在浏览器层
+   * 处理，网页里 preventDefault 拦不住。所以主入口是**左键拖空白**，右键只是兼容；
+   * 若真的收到了右键事件，仍然会从按下就封锁 contextmenu，避免菜单在中途弹出。
    *
-   * 所以改成从按下的那一刻就封锁：
-   *   1) `event.preventDefault()`，阻止默认动作（文字选择、原生拖拽、滚动）；
-   *   2) 在 window 上挂 **捕获阶段** 的 contextmenu 监听，直接 preventDefault；
-   *   3) 拖动结束时若确实移动过，把封锁再延续一小段时间，覆盖「up 之后才派发」的平台；
-   *   4) 没拖动（只是点一下）→ 立刻解除封锁，原生菜单照常出现。
+   * 封锁 contextmenu 不能等「拖完再拦」：它的派发时机各平台不同（多数在 pointerup
+   * 之后，Windows 触控板/部分 Linux 会在按下时就派发）。所以：
+   *   1) `event.preventDefault()` 阻止默认动作（文字选择、原生拖拽、滚动）；
+   *   2) 捕获阶段挂 contextmenu 监听，整个拖动期间直接拒绝；
+   *   3) 拖过 → 监听器再留 400ms（覆盖「松手后才派发」的平台）；
+   *   4) 没拖（只是点一下）→ 立刻撤掉，原生菜单照常出现。
    */
-  const beginRightPan = useCallback(
+  const beginButtonPan = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
       const container = containerRef.current;
       if (!container) return;
       // 按下就阻止默认行为：否则触控板/系统可能把它解释成手势或文字选择
       event.preventDefault();
       event.stopPropagation();
+
+      /** 左键点一下空白 = 取消选择（拖动则不改选择） */
+      const isLeftClickOnly = event.button === 0;
 
       const rect = container.getBoundingClientRect();
       const start = toLocalPoint(rect, event.clientX, event.clientY);
@@ -868,7 +873,12 @@ export function MindMapStage({
         window.removeEventListener("pointercancel", onEnd);
         if (panRef.current === session) panRef.current = null;
         release();
-        if (session.moved) saveViewportNow(cameraRef.current);
+        if (session.moved) {
+          saveViewportNow(cameraRef.current);
+        } else if (isLeftClickOnly) {
+          // 左键点一下空白：取消选择（与大多数画布工具一致）
+          setSelectedIds([]);
+        }
       };
       window.addEventListener("pointermove", onMove);
       window.addEventListener("pointerup", onEnd);
@@ -888,12 +898,30 @@ export function MindMapStage({
     const container = containerRef.current;
     if (!container) return;
     const onPointerDownCapture = (nativeEvent: PointerEvent) => {
-      if (nativeEvent.pointerType !== "mouse" || nativeEvent.button !== 2) return;
-      beginRightPan(nativeEvent as unknown as ReactPointerEvent<HTMLDivElement>);
+      if (nativeEvent.pointerType !== "mouse") return;
+      /*
+       * 中键 + 右键都用来平移。
+       *
+       * 为什么必须有中键：Edge 的「鼠标手势」把「按住右键拖动」直接绑成了前进/后退，
+       * 那个手势在浏览器层处理，网页里 preventDefault 拦不住（实测：事件根本到不了
+       * 页面）。所以中键成为最可靠的一档；右键保留给关掉手势的人。
+       */
+      if (nativeEvent.button !== 1 && nativeEvent.button !== 2) return;
+      beginButtonPan(nativeEvent as unknown as ReactPointerEvent<HTMLDivElement>);
     };
     container.addEventListener("pointerdown", onPointerDownCapture, true);
-    return () => container.removeEventListener("pointerdown", onPointerDownCapture, true);
-  }, [beginRightPan]);
+
+    /* 中键默认是「自动滚动」，要单独吃掉 auxclick，否则拖完会冒出滚动光圈 */
+    const onAuxClick = (auxEvent: MouseEvent) => {
+      if (auxEvent.button === 1) auxEvent.preventDefault();
+    };
+    container.addEventListener("auxclick", onAuxClick, true);
+
+    return () => {
+      container.removeEventListener("pointerdown", onPointerDownCapture, true);
+      container.removeEventListener("auxclick", onAuxClick, true);
+    };
+  }, [beginButtonPan]);
 
   const handleContainerPointerDown = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -921,9 +949,20 @@ export function MindMapStage({
         return;
       }
 
-      beginMarquee(event);
+      /*
+       * 左键拖空白 = 平移画布（与大多数读图工具一致）；Shift + 左键拖 = 框选。
+       *
+       * 为什么改成这样：Edge 的「鼠标手势」把右键拖动抢成了前进/后退，
+       * 而那个手势在浏览器层处理，网页里拦不住。左键是最不会和浏览器冲突的一档；
+       * 框选退到 Shift 上，代价小、也不用记第二个鼠标键。
+       */
+      if (event.shiftKey) {
+        beginMarquee(event);
+        return;
+      }
+      beginButtonPan(event);
     },
-    [beginMarquee, beginRightPan],
+    [beginMarquee, beginButtonPan],
   );
 
   const handleContainerPointerMove = useCallback(
@@ -1422,7 +1461,7 @@ export function MindMapStage({
       <div className="pointer-events-none absolute bottom-3 left-3 hidden max-w-[60%] items-center gap-2 text-micro text-ink-300 md:flex">
         <MousePointerClick className="size-3" aria-hidden="true" />
         <span>
-          双击编辑 · Tab 子节点 · Enter 兄弟节点 · Delete 删除 · Shift 拖拽带走整棵子树 · 左键拖拽框选 · 右键拖拽平移
+          双击编辑 · Tab 子节点 · Enter 兄弟节点 · Delete 删除 · Shift 拖拽带走整棵子树 · 左键拖空白平移 · Shift 拖空白框选
         </span>
       </div>
 
