@@ -46,6 +46,9 @@ npx wrangler secret put VAPID_PUBLIC_KEY   # 推送用，T14 生成
 npx wrangler secret put VAPID_PRIVATE_KEY
 ```
 
+> **`APP_ORIGIN` 必须是 `https://` 开头**——它不只是一处配置，还决定 Cookie 是否带
+> `Secure` 和 `__Host-` 前缀（见下方「Cookie 安全」）。写成 `http://` 会静默降级。
+
 ### 4. 部署
 
 ```bash
@@ -130,6 +133,38 @@ cloudflared tunnel run --url http://127.0.0.1:8787 detter
 ```
 
 保留 14 份；SQLite 文件本身也建议一起备份（`data/detter.sqlite`）。
+
+同机备份用自带脚本（`VACUUM INTO`，服务在跑也能导出一致的快照）：
+
+```bash
+node scripts/backup-db.mjs --db=data/detter.sqlite --out=/backup
+```
+
+---
+
+## 上线前自检
+
+这四条都是「配错了不会报错、但会静默削弱安全性」的项，逐条确认一遍：
+
+| # | 检查 | 期望 |
+| --- | --- | --- |
+| 1 | `APP_ORIGIN` 是 `https://` | 启动日志里**没有**「APP_ORIGIN=… 不是 https」和「Cookie 未启用 Secure」两条警告 |
+| 2 | Cookie 名 | 浏览器里叫 `__Host-detter_session`（不是 `detter_session`） |
+| 3 | 依赖漏洞 | `pnpm audit --prod` 输出 `No known vulnerabilities found` |
+| 4 | AI 接入链接 | 设置页复制的链接形如 `https://域名/ai#k=dtk_…`（`#` 不是 `?`）；`curl -I 域名/api/v1/health` 有 HSTS |
+
+正向代理/反向代理的访问日志里**只应看到 `/ai`**，不应出现 `k=` 或 `dtk_`。
+如果看到 `?k=`，说明用的是旧链接——旧格式已返回 410 并强制升级。
+
+---
+
+## Cookie 安全
+
+`Secure` 与 `__Host-` 前缀由 `APP_ORIGIN` 推导（`https` → 开），不再依赖 `NODE_ENV`：
+
+- 原因：原先只有 `NODE_ENV=production` 才开，而部署文档没要求设它，照文档部署会得到不带 Secure 的 Cookie。
+- 本地 http 调试若需要强制关闭：`COOKIE_SECURE=false`。
+- 启动时会对「非 https 且非本机」的 origin 打印醒目警告。
 
 ---
 

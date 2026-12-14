@@ -142,6 +142,30 @@ const server = serve({ fetch: app.fetch, port, hostname }, (info) => {
   if (!config.setupToken) {
     console.warn("[detter-api] 未设置 SETUP_TOKEN：/api/v1/auth/setup 将返回 not_configured");
   }
+
+  /*
+   * 公网自检：这几条都是"配错了也不会报错、但会静默削弱安全性"的项，
+   * 与其让用户去读文档，不如启动时直接喊出来。
+   */
+  const originIsHttps = config.appOrigin.startsWith("https://");
+  const loopsBack = /127\.0\.0\.1|localhost|\[::1\]/.test(config.appOrigin);
+  if (!originIsHttps && !loopsBack) {
+    console.warn(
+      `[detter-api] ⚠ APP_ORIGIN=${config.appOrigin} 不是 https。\n` +
+        `        这意味着 Cookie 不带 Secure（名字也退化成 detter_session）。\n` +
+        `        要放到公网，请把 APP_ORIGIN 设成 https://你的域名（由反向代理终止 TLS）。`,
+    );
+  }
+  if (!config.secureCookies) {
+    console.warn(
+      "[detter-api] Cookie 未启用 Secure/__Host- 前缀：仅适合本机 http 调试。",
+    );
+  }
+  if (config.setupToken && config.setupToken.length < 16) {
+    console.warn(
+      "[detter-api] ⚠ SETUP_TOKEN 少于 16 字符，初始化口令太弱；建议 32 位随机串。",
+    );
+  }
 });
 
 /** 优雅退出：先停止接收新连接，再让进程自然结束（node:sqlite 无需额外 flush）。 */

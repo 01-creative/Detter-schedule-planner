@@ -229,7 +229,7 @@ export const ContextPackSchema = z.object({
     .object({ sessions: z.number().int(), focusMinutes: z.number().int() })
     .default({ sessions: 0, focusMinutes: 0 }),
   inbox: z.array(z.unknown()).default([]),
-  stats: z.record(z.number()).default({}),
+  stats: z.record(z.string(), z.number()).default({}),
   /** 给模型的自然语言摘要与操作提示 */
   briefing: z.string().default(""),
 });

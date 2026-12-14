@@ -61,8 +61,8 @@ export const MCP_KEY_PLACEHOLDER = "dtk_xxxxxxxx_yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy
  * 链接里带的是密钥明文，只在创建成功后的内存里存在。
  */
 export function aiAccessUrl(apiKey: string): string {
-  if (typeof window === "undefined") return `/ai?k=${encodeURIComponent(apiKey)}`;
-  return `${window.location.origin}/ai?k=${encodeURIComponent(apiKey)}`;
+  if (typeof window === "undefined") return `/ai#k=${encodeURIComponent(apiKey)}`;
+  return `${window.location.origin}/ai#k=${encodeURIComponent(apiKey)}`;
 }
 
 /** 上下文包 markdown 不是 JSON 信封，单独用 fetch 取纯文本。 */

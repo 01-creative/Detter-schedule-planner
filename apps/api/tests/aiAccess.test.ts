@@ -156,100 +156,99 @@ describe("AI 接入说明 · 公开端点", () => {
   });
 });
 
-describe("AI 接入链接 · /ai?k=", () => {
-  it("没给 key 返回 401，且响应里没有任何可用信息", async () => {
+describe("AI 接入页 · /ai", () => {
+  it("匿名就能打开，返回 HTML，且不含任何密钥形态", async () => {
     const server = await createTestServer({ now: () => LOCAL_NOW });
     const response = await request(server, "http://localhost/ai");
-    expect(response.status).toBe(401);
-
-    const body = (await response.json()) as { ok: boolean; error?: { code: string } };
-    expect(body.ok).toBe(false);
-    expect(body.error?.code).toBe("unauthorized");
-  });
-
-  it("无效 key 返回 401，且不回显 key", async () => {
-    const server = await createTestServer({ now: () => LOCAL_NOW });
-    const { key } = await seedUserAndSecrets(server);
-    const invalid = `${key.plaintext}0`;
-
-    const response = await request(server, `http://localhost/ai?k=${encodeURIComponent(invalid)}`);
-    expect(response.status).toBe(401);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toContain("text/html");
+    expect(response.headers.get("cache-control")).toContain("no-store");
 
     const text = await bodyText(response);
-    expect(text).not.toContain(invalid);
-    expect(text).not.toContain(key.plaintext);
-    expect(text).not.toContain("dtk_");
+    expect(text).toContain("Detter · AI 接入说明");
+    expect(text).toContain("/api/v1");
+    expect(text).not.toMatch(/dtk_[A-Za-z0-9]/);
   });
 
-  it("过期 key 返回 401", async () => {
-    let now = LOCAL_NOW;
-    const server = await createTestServer({ now: () => now });
-    const cookie = await setupUser(server);
-    const key = await createKey(server, cookie, { expiresInDays: 1 });
+  it("密钥走 URL 片段：页面自己从 location.hash 读，服务端不参与", async () => {
+    const server = await createTestServer({ now: () => LOCAL_NOW });
+    const text = await bodyText(await request(server, "http://localhost/ai"));
 
-    now += 2 * 24 * 60 * 60 * 1000;
-    const response = await request(server, `http://localhost/ai?k=${encodeURIComponent(key.plaintext)}`);
-    expect(response.status).toBe(401);
+    // 页面里必须有读片段的脚本，否则新链接打开后是空的
+    expect(text).toContain("location.hash");
+    expect(text).toContain("URLSearchParams");
+    // 不允许出现「服务端把 key 渲染进 HTML」的痕迹
+    expect(text).not.toContain("apiKey:");
   });
 
-  it("有效 key 返回填好 base URL 与 key 的 Markdown，并禁止缓存", async () => {
+  it("内联脚本所需的 CSP 只在这一页放开，且依然禁止外部资源", async () => {
+    const server = await createTestServer({ now: () => LOCAL_NOW });
+    const response = await request(server, "http://localhost/ai");
+    const csp = response.headers.get("content-security-policy") ?? "";
+    expect(csp).toContain("script-src 'unsafe-inline'");
+    expect(csp).toContain("default-src 'none'");
+    expect(csp).toContain("frame-ancestors 'none'");
+  });
+
+  it("旧的 ?k= 写法返回 410，且不回显密钥", async () => {
     const server = await createTestServer({ now: () => LOCAL_NOW });
     const { key } = await seedUserAndSecrets(server);
 
     const response = await request(server, `http://localhost/ai?k=${encodeURIComponent(key.plaintext)}`);
+    expect(response.status).toBe(410);
+
+    const text = await bodyText(response);
+    expect(text).not.toContain(key.plaintext);
+    expect(text).toContain("#k=");
+  });
+
+  it("Accept: text/markdown 时给纯文本说明，同样不含密钥", async () => {
+    const server = await createTestServer({ now: () => LOCAL_NOW });
+    const response = await request(server, "http://localhost/ai", { accept: "text/markdown" });
     expect(response.status).toBe(200);
     expect(response.headers.get("content-type")).toContain("text/markdown");
-    expect(response.headers.get("cache-control")).toContain("no-store");
-    expect(response.headers.get("referrer-policy")).toBe("no-referrer");
 
     const text = await bodyText(response);
-    expect(text).toContain("http://localhost/api/v1");
-    expect(text).toContain(key.plaintext);
     expect(text).toContain("task.create");
-    expect(text).toContain("当前密钥权限：read / write");
+    expect(text).not.toMatch(/dtk_[A-Za-z0-9]/);
   });
 
   it("同一 IP 每分钟最多 30 次，超了返回 429；换 IP 不受影响", async () => {
     const server = await createTestServer({ now: () => LOCAL_NOW });
 
     for (let attempt = 0; attempt < 30; attempt += 1) {
-      const response = await request(server, "http://localhost/ai?k=bad", {
+      const response = await request(server, "http://localhost/ai", {
         headers: { "x-forwarded-for": "203.0.113.10" },
       });
-      expect(response.status, `第 ${attempt + 1} 次应放行到鉴权层`).toBe(401);
+      expect(response.status, `第 ${attempt + 1} 次应放行`).toBe(200);
     }
 
-    const limited = await request(server, "http://localhost/ai?k=bad", {
+    const limited = await request(server, "http://localhost/ai", {
       headers: { "x-forwarded-for": "203.0.113.10" },
     });
     expect(limited.status).toBe(429);
     expect(limited.headers.get("retry-after")).toBeTruthy();
 
-    const otherIp = await request(server, "http://localhost/ai?k=bad", {
+    const otherIp = await request(server, "http://localhost/ai", {
       headers: { "x-forwarded-for": "203.0.113.11" },
     });
-    expect(otherIp.status).toBe(401);
+    expect(otherIp.status).toBe(200);
   });
 
-  it("限流窗口过去后恢复（不再是 429）", async () => {
+  it("限流窗口过去后恢复", async () => {
     let now = LOCAL_NOW;
     const server = await createTestServer({ now: () => now });
-    const { key } = await seedUserAndSecrets(server);
 
     for (let attempt = 0; attempt < 30; attempt += 1) {
-      await request(server, "http://localhost/ai?k=bad");
+      await request(server, "http://localhost/ai");
     }
-    expect((await request(server, "http://localhost/ai?k=bad")).status).toBe(429);
+    expect((await request(server, "http://localhost/ai")).status).toBe(429);
 
     now += 61_000;
-    const recovered = await request(
-      server,
-      `http://localhost/ai?k=${encodeURIComponent(key.plaintext)}`,
-    );
-    expect(recovered.status).toBe(200);
+    expect((await request(server, "http://localhost/ai")).status).toBe(200);
   });
 
-  it("密钥不会被写进日志（包括 401 的错误日志）", async () => {
+  it("密钥不会被写进日志", async () => {
     const server = await createTestServer({ now: () => LOCAL_NOW });
     const { key } = await seedUserAndSecrets(server);
     const spies = (["log", "warn", "error"] as const).map((method) =>
@@ -258,7 +257,7 @@ describe("AI 接入链接 · /ai?k=", () => {
 
     try {
       await request(server, `http://localhost/ai?k=${encodeURIComponent(key.plaintext)}`);
-      await request(server, "http://localhost/ai?k=not-a-valid-key");
+      await request(server, `http://localhost/ai?k=${encodeURIComponent(key.plaintext)}`);
     } finally {
       const logged = spies
         .flatMap((spy) => spy.mock.calls)
@@ -270,13 +269,15 @@ describe("AI 接入链接 · /ai?k=", () => {
     }
   });
 
-  it("/ai 说明里的 create_task 示例可以直接跑通（对应命令 task.create）", async () => {
+  it("说明里的 create_task 示例可以直接跑通（对应命令 task.create）", async () => {
     const server = await createTestServer({ now: () => LOCAL_NOW });
     const { key } = await seedUserAndSecrets(server);
 
-    const markdown = await bodyText(
-      await request(server, `http://localhost/ai?k=${encodeURIComponent(key.plaintext)}`),
+    const template = await bodyText(
+      await request(server, "http://localhost/ai", { accept: "text/markdown" }),
     );
+    // 页面里的占位符就是人/AI 要替换成自己密钥的位置
+    const markdown = template.replaceAll("<你的 API Key>", key.plaintext);
     const example = {
       jsonrpc: "2.0",
       id: 2,

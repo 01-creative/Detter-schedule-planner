@@ -52,7 +52,19 @@ export interface ConfigInput {
 
 export function createConfig(input: ConfigInput = {}): AppConfig {
   const appOrigin = input.appOrigin?.trim() || "http://127.0.0.1:5173";
-  const secureCookies = input.secureCookies ?? false;
+  /*
+   * Secure 的判定不再只看 NODE_ENV。
+   *
+   * 原来的写法是「NODE_ENV=production 才开 Secure」，而部署文档里从没提过要设它，
+   * 于是照着文档 `node dist/server.js` 跑在公网上时，Cookie 是普通的 `detter_session`
+   * 且不带 Secure——一被降级到 http 就能被抄走。这是"默认不安全"。
+   *
+   * 现在改成：**只要 APP_ORIGIN 是 https，就强制开**（含 __Host- 前缀）。
+   * 这个信息和"实际怎么访问"是同一件事，比一个容易漏设的环境变量可靠。
+   * 显式传 secureCookies 时仍以调用方为准（本地 http 调试要靠它关掉）。
+   */
+  const httpsOrigin = appOrigin.startsWith("https://");
+  const secureCookies = input.secureCookies ?? httpsOrigin;
   const allowedOrigins = [...new Set([appOrigin, ...DEV_ORIGINS, ...(input.extraOrigins ?? [])])];
   return {
     setupToken: input.setupToken?.trim() ?? "",
@@ -77,12 +89,15 @@ export function readWorkerConfig(env: WorkerEnv): AppConfig {
 }
 
 export function readNodeConfig(env: Record<string, string | undefined>): AppConfig {
-  const production = env.NODE_ENV === "production";
   return createConfig({
     setupToken: env.SETUP_TOKEN,
     version: env.APP_VERSION,
     appOrigin: env.APP_ORIGIN,
-    secureCookies: env.COOKIE_SECURE === undefined ? production : env.COOKIE_SECURE === "true",
+    /*
+     * 不传 secureCookies：由 APP_ORIGIN 是否为 https 自动决定（见 createConfig）。
+     * COOKIE_SECURE 仅用于本地调试时强制关掉。
+     */
+    secureCookies: env.COOKIE_SECURE === undefined ? undefined : env.COOKIE_SECURE === "true",
   });
 }
 

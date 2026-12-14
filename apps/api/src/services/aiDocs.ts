@@ -231,8 +231,7 @@ export interface AiDiscovery {
   };
 }
 
-/** 机器可读的接入发现文档（不含密钥、用户名、任务数据）。 */
-export function buildAiDiscovery(options: AiGuideOptions): AiDiscovery {
+/** 机器可读的接入发现文档（不含密钥、用户名、任务数据）。 */export function buildAiDiscovery(options: AiGuideOptions): AiDiscovery {
   const base = apiBase(options.origin);
   return {
     name: "Detter",
@@ -269,7 +268,106 @@ export function buildAiDiscovery(options: AiGuideOptions): AiDiscovery {
     links: {
       llmsTxt: `${options.origin}/llms.txt`,
       discovery: `${options.origin}/.well-known/detter.json`,
-      aiAccess: `${options.origin}/ai?k=<你的 API Key>`,
+      // 密钥放在 # 后面：浏览器不会把它发给服务器，反向代理的访问日志也看不到
+      aiAccess: `${options.origin}/ai#k=<你的 API Key>`,
     },
   };
+}
+
+/* -------------------------------------------------------------------------- */
+/*                             带密钥的接入页（HTML）                            */
+/* -------------------------------------------------------------------------- */
+
+function escapeHtml(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+/**
+ * `/ai` 的 HTML 版：给人看，密钥**在浏览器本地**从 URL 的 `#` 片段里读。
+ *
+ * 为什么这么设计：把密钥放在查询串（`?k=`）里，它会被反向代理的访问日志、
+ * 浏览器历史、以及任何中间层记录下来——即使应用自己不记日志也没用。
+ * 放到 `#` 后面以后，浏览器根本不会把这一段发给服务器，日志里只有 `/ai`。
+ *
+ * 代价是服务端渲染不出密钥，所以页面上留一个占位符 `__DETTER_KEY__`，
+ * 由一段**内联脚本**在本地替换。人打开链接能直接看到填好的命令；
+ * AI 拿到的是链接原文，它自己就能解析 `#k=`，不依赖这段脚本。
+ *
+ * 内联脚本确实和 CSP 冲突，所以这个页面单独下发 `script-src 'unsafe-inline'`，
+ * 且页面里没有任何用户数据、没有第三方资源——风险面收敛在一个静态页里。
+ */
+export function renderAiGuideHtml(options: AiGuideOptions): string {
+  const KEY_TOKEN = "@@DETTER_KEY@@";
+  /*
+   * 先占位、再转义：转义会把 `<你的 API Key>` 变成 `&lt;…&gt;`，
+   * 那样脚本就找不到原文了。所以先在 markdown 里把占位符换成不会被转义影响的记号。
+   */
+  const markdown = renderAiGuideMarkdown(options).replaceAll("<你的 API Key>", KEY_TOKEN);
+  const doc = escapeHtml(markdown);
+  const origin = escapeHtml(options.origin);
+
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="robots" content="noindex" />
+<title>Detter · AI 接入说明</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { margin: 0; padding: 28px 20px 60px; background: #faf9f7; color: #16161b;
+    font: 14px/1.7 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif; }
+  .wrap { max-width: 860px; margin: 0 auto; }
+  .bar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 16px; }
+  .bar strong { font-size: 17px; }
+  .chip { border-radius: 999px; padding: 3px 10px; font-size: 12px; border: 1px solid #e6e4e0; background: #fff; }
+  .chip.ok { border-color: #b7e4cd; background: #effaf4; color: #10714b; }
+  .chip.warn { border-color: #f3d7a8; background: #fdf7ea; color: #8a5a10; }
+  pre { background: #fff; border: 1px solid #e6e4e0; border-radius: 12px; padding: 18px 20px;
+    overflow: auto; white-space: pre-wrap; word-break: break-word; font-size: 12.5px; line-height: 1.65; }
+  .hint { font-size: 12.5px; color: #6f6f7d; margin: 0 0 14px; }
+  @media (prefers-color-scheme: dark) {
+    body { background: #0e0e12; color: #ececf1; }
+    .chip { background: #17171d; border-color: #2a2a33; }
+    pre { background: #131318; border-color: #2a2a33; }
+    .hint { color: #9a9aa8; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="bar">
+    <strong>Detter · AI 接入说明</strong>
+    <span class="chip" id="keyChip">未检测到密钥</span>
+  </div>
+  <p class="hint">
+    这一页是给 AI 看的说明书；把带 <code>#k=</code> 的链接发给它，它自己就能读到密钥。
+    密钥只在你的浏览器里拼接，<b>不会发给服务器</b>，也不会进访问日志。
+  </p>
+  <pre id="doc">${doc}</pre>
+</div>
+<script>
+(function () {
+  var TOKEN = "@@DETTER_KEY@@";
+  var raw = String(location.hash || "").replace(/^#/, "");
+  var params = new URLSearchParams(raw);
+  var key = params.get("k") || "";
+  var chip = document.getElementById("keyChip");
+  var doc = document.getElementById("doc");
+  if (!doc) return;
+  if (!key) {
+    if (chip) { chip.textContent = "链接里没有密钥（#k=...）"; chip.className = "chip warn"; }
+    doc.textContent = doc.textContent.split(TOKEN).join("<你的 API Key>");
+    return;
+  }
+  if (chip) { chip.textContent = "已带上密钥（仅本页可见）"; chip.className = "chip ok"; }
+  doc.textContent = doc.textContent.split(TOKEN).join(key);
+})();
+</script>
+</body>
+</html>`;
 }

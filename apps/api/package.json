@@ -19,9 +19,9 @@
   },
   "dependencies": {
     "@detter/shared": "workspace:*",
-    "@hono/node-server": "^1",
+    "@hono/node-server": "^2.1.12",
     "hono": "^4.13.22",
-    "zod": "^3.25.76"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4",

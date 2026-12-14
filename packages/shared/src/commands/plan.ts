@@ -180,7 +180,11 @@ export interface CommandDefinition<I> {
   readonly name: string;
   /** 一句话说明（供 /llms.txt 等「机器可读的能力清单」生成，不参与执行业务逻辑） */
   readonly summary: string;
-  readonly input: ZodType<I, z.ZodTypeDef, unknown>;
+  /**
+   * zod 4 的泛型是 `ZodType<Output, Input>`（去掉了 ZodTypeDef），
+   * 这里只声明输出类型，输入按 unknown 处理——命令入口本来就是从外部拿来的原始数据。
+   */
+  readonly input: ZodType<I>;
   /** 需要预读哪些实体（默认不读） */
   readonly reads: (input: I) => readonly CommandRead[];
   /** 纯函数：输入 + 上下文 → 计划 */
@@ -192,7 +196,7 @@ export interface CommandDefinition<I> {
 export interface DefineCommandOptions<I> {
   name: string;
   summary?: string;
-  input: ZodType<I, z.ZodTypeDef, unknown>;
+  input: ZodType<I>;
   reads?: (input: I) => readonly CommandRead[];
   plan: (input: I, ctx: CommandContext) => CommandPlan;
 }

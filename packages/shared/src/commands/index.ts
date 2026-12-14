@@ -1,4 +1,4 @@
-import type { ZodType, ZodTypeAny, ZodTypeDef } from "zod";
+import type { ZodType, ZodTypeAny } from "zod";
 import type { CommandContext, CommandPlan, CommandRead } from "./plan.ts";
 import { taskComplete, taskCreate, taskDelete, taskMove, taskUpdate } from "./task.ts";
 import { captureAdd, inboxMerge, inboxRetext, inboxSplit, inboxTriage } from "./capture.ts";
@@ -39,7 +39,7 @@ export interface AnyCommandDefinition {
   readonly name: string;
   /** 一句话说明；由 defineCommand 补齐，空串表示未写 */
   readonly summary: string;
-  readonly input: ZodType<unknown, ZodTypeDef, unknown>;
+  readonly input: ZodType<unknown>;
   readonly reads: (input: never) => readonly CommandRead[];
   readonly run: (rawInput: unknown, ctx: CommandContext) => CommandPlan;
 }
@@ -56,7 +56,7 @@ export function getCommand(name: string): AnyCommandDefinition | null {
 /** 注册表里每条命令的 schema（执行器用来在跑之前先算出要预读什么）。 */
 export function commandReads(name: CommandName, rawInput: unknown): readonly CommandRead[] {
   const def = COMMANDS[name];
-  const parsed = (def.input as ZodType<unknown, ZodTypeDef, unknown>).safeParse(rawInput);
+  const parsed = (def.input as ZodType<unknown>).safeParse(rawInput);
   // 输入不合法时不预读：run() 会抛出同一个校验错误
   if (!parsed.success) return [];
   return (def.reads as (input: unknown) => readonly CommandRead[])(parsed.data);
@@ -85,42 +85,63 @@ export interface CommandInfo {
   params: CommandParamInfo[];
 }
 
-/** 把 zod 的包装类型（optional / nullable / default / effects）剥到内层，再给一个人话类型名。 */
+/**
+ * 把 zod 的包装类型（optional / nullable / default / pipe）剥到内层，再给一个人话类型名。
+ *
+ * 同时兼容 zod 3 与 zod 4 的元数据形状：
+ * - zod 3 用 `_def.typeName`（"ZodOptional" 这种）；
+ * - zod 4 改成 `def.type`（"optional" 这种小写短名）。
+ * 两层都读，升级版本时这段不用再改一次。
+ */
 function zodTypeLabel(schema: ZodTypeAny): string {
+  const readDef = (value: ZodTypeAny) =>
+    (value as unknown as {
+      _def?: { typeName?: string; innerType?: ZodTypeAny; schema?: ZodTypeAny };
+      def?: { type?: string; innerType?: ZodTypeAny; schema?: ZodTypeAny };
+    }) ?? {};
+
   let current: ZodTypeAny = schema;
   for (let depth = 0; depth < 6; depth += 1) {
-    const def = current._def as {
-      typeName?: string;
-      innerType?: ZodTypeAny;
-      schema?: ZodTypeAny;
-    };
-    switch (def.typeName) {
-      case "ZodOptional":
-      case "ZodNullable":
-      case "ZodDefault":
-      case "ZodEffects":
-        current = def.innerType ?? def.schema ?? current;
+    const holder = readDef(current);
+    const v4 = holder.def;
+    const v3 = holder._def;
+    const inner = (v4?.innerType ?? v3?.innerType ?? v4?.schema ?? v3?.schema) as ZodTypeAny | undefined;
+    const rawName = v4?.type ?? v3?.typeName ?? "";
+    // 统一成小写单词：ZodOptional → optional
+    const name = rawName.replace(/^Zod/, "").toLowerCase();
+
+    switch (name) {
+      case "optional":
+      case "nullable":
+      case "default":
+      case "prefault":
+      case "effects":
+      case "pipe":
+      case "readonly":
+        if (!inner) return "unknown";
+        current = inner;
         continue;
-      case "ZodString":
+      case "string":
         return "string";
-      case "ZodNumber":
+      case "number":
+      case "bigint":
         return "number";
-      case "ZodBoolean":
+      case "boolean":
         return "boolean";
-      case "ZodArray":
-      case "ZodTuple":
+      case "array":
+      case "tuple":
         return "array";
-      case "ZodObject":
+      case "object":
         return "object";
-      case "ZodEnum":
-      case "ZodNativeEnum":
-      case "ZodLiteral":
-      case "ZodUnion":
+      case "enum":
+      case "nativeenum":
+      case "literal":
+      case "union":
         return "enum";
-      case "ZodNull":
+      case "null":
         return "null";
-      case "ZodAny":
-      case "ZodUnknown":
+      case "any":
+      case "unknown":
         return "any";
       default:
         return "unknown";
@@ -131,7 +152,7 @@ function zodTypeLabel(schema: ZodTypeAny): string {
 
 export function describeCommand(name: CommandName): CommandInfo {
   const def = COMMANDS[name] as unknown as AnyCommandDefinition;
-  const shape = (def.input._def as { shape?: () => Record<string, ZodTypeAny> }).shape?.() ?? {};
+  const shape = readObjectShape(def.input);
   return {
     name,
     summary: def.summary,
@@ -141,6 +162,30 @@ export function describeCommand(name: CommandName): CommandInfo {
       type: zodTypeLabel(schema),
     })),
   };
+}
+
+/**
+ * 读 zod object 的字段表，兼容 zod 3 与 zod 4。
+ *
+ * - zod 3：`schema._def.shape()` 是函数
+ * - zod 4：`schema.def.shape` 直接是对象
+ * 两代都试，拿不到就当空对象（描述里少几个参数，比抛错好）。
+ */
+function readObjectShape(schema: ZodTypeAny): Record<string, ZodTypeAny> {
+  const holder = schema as unknown as {
+    _def?: { shape?: (() => Record<string, ZodTypeAny>) | Record<string, ZodTypeAny> };
+    def?: { shape?: (() => Record<string, ZodTypeAny>) | Record<string, ZodTypeAny> };
+  };
+  const raw = holder.def?.shape ?? holder._def?.shape;
+  if (!raw) return {};
+  if (typeof raw === "function") {
+    try {
+      return raw();
+    } catch {
+      return {};
+    }
+  }
+  return raw;
 }
 
 /** 当前注册表里的全部命令（顺序与 COMMANDS 一致）。 */
