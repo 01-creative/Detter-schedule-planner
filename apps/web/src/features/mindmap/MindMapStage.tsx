@@ -793,13 +793,25 @@ export function MindMapStage({
   /**
    * 右键拖背景 = 平移画布；右键「点一下」= 放行浏览器原生菜单。
    *
-   * 菜单与否由紧随 pointerup 的 contextmenu 决定（Chromium 在 pointerup 之后派发），
-   * 所以这里只记录「这次右键到底拖没拖」，由 onContextMenu 决定要不要 preventDefault。
+   * 这里不能用「拖动结束后再吃掉 contextmenu」的写法：`contextmenu` 的派发时机
+   * 各平台不一样（Chromium 多数在 pointerup 之后，但 Windows 触控板、部分 Linux
+   * 与 macOS 配置会在**按下时**就派发）。一旦它先到，拖动过程中就会弹出原生菜单、
+   * 或者被系统当成手势吃掉指针事件，表现为「右键一拖就触发手势」。
+   *
+   * 所以改成从按下的那一刻就封锁：
+   *   1) `event.preventDefault()`，阻止默认动作（文字选择、原生拖拽、滚动）；
+   *   2) 在 window 上挂 **捕获阶段** 的 contextmenu 监听，直接 preventDefault；
+   *   3) 拖动结束时若确实移动过，把封锁再延续一小段时间，覆盖「up 之后才派发」的平台；
+   *   4) 没拖动（只是点一下）→ 立刻解除封锁，原生菜单照常出现。
    */
   const beginRightPan = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
       const container = containerRef.current;
       if (!container) return;
+      // 按下就阻止默认行为：否则触控板/系统可能把它解释成手势或文字选择
+      event.preventDefault();
+      event.stopPropagation();
+
       const rect = container.getBoundingClientRect();
       const start = toLocalPoint(rect, event.clientX, event.clientY);
       const session: PanSession = {
@@ -809,7 +821,34 @@ export function MindMapStage({
         moved: false,
       };
       panRef.current = session;
-      suppressMenuRef.current = false;
+      suppressMenuRef.current = true;
+
+      /** 捕获阶段拦截 contextmenu：不管它在按下、拖动中还是松手后派发 */
+      const blockMenu = (menuEvent: Event) => {
+        menuEvent.preventDefault();
+        menuEvent.stopPropagation();
+      };
+      window.addEventListener("contextmenu", blockMenu, true);
+
+      const release = () => {
+        /*
+         * 拖动过：监听器先留着，400ms 后再撤。
+         *
+         * 不能立刻撤：`contextmenu` 往往在 pointerup 之后才派发，而且如果起手点
+         * 落在节点卡片上，卡片自己的 onContextMenu 会 stopPropagation，容器上
+         * 的 React 处理器根本收不到——只有这个捕获监听能在那一刻拦住它。
+         * 没拖动（只是点一下）：立刻撤掉，系统菜单照常出现。
+         */
+        if (session.moved) {
+          window.setTimeout(() => {
+            window.removeEventListener("contextmenu", blockMenu, true);
+            suppressMenuRef.current = false;
+          }, 400);
+        } else {
+          window.removeEventListener("contextmenu", blockMenu, true);
+          suppressMenuRef.current = false;
+        }
+      };
 
       const onMove = (moveEvent: PointerEvent) => {
         if (moveEvent.pointerId !== session.pointerId) return;
@@ -828,11 +867,8 @@ export function MindMapStage({
         window.removeEventListener("pointerup", onEnd);
         window.removeEventListener("pointercancel", onEnd);
         if (panRef.current === session) panRef.current = null;
-        if (session.moved) {
-          // 拖过 = 平移，不是菜单；立刻吃掉紧随其后的 contextmenu
-          suppressMenuRef.current = true;
-          saveViewportNow(cameraRef.current);
-        }
+        release();
+        if (session.moved) saveViewportNow(cameraRef.current);
       };
       window.addEventListener("pointermove", onMove);
       window.addEventListener("pointerup", onEnd);
@@ -841,14 +877,28 @@ export function MindMapStage({
     [saveViewportNow],
   );
 
+  /**
+   * 右键拖动在**整个画布**上生效，包括从节点卡片上起手。
+   *
+   * 为什么挂在捕获阶段：节点卡片自己的 pointerdown 会 stopPropagation，
+   * 冒泡阶段收不到；若只认空白处，用户在节点上按住右键拖动就没有反应
+   * （有的平台还会顺手弹出原生菜单，看起来就是"触发了手势"）。
+   */
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    const onPointerDownCapture = (nativeEvent: PointerEvent) => {
+      if (nativeEvent.pointerType !== "mouse" || nativeEvent.button !== 2) return;
+      beginRightPan(nativeEvent as unknown as ReactPointerEvent<HTMLDivElement>);
+    };
+    container.addEventListener("pointerdown", onPointerDownCapture, true);
+    return () => container.removeEventListener("pointerdown", onPointerDownCapture, true);
+  }, [beginRightPan]);
+
   const handleContainerPointerDown = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
       // 只有点在空白处才走这里（节点卡片与浮层都会 stopPropagation）
       if (event.target !== event.currentTarget) return;
-      if (event.pointerType === "mouse" && event.button === 2) {
-        beginRightPan(event);
-        return;
-      }
       if (event.pointerType === "mouse" && event.button !== 0) return;
       const container = containerRef.current;
       if (!container) return;
