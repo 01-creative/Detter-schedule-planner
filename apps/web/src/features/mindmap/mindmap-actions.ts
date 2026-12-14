@@ -1,5 +1,6 @@
 import { uuidv7 } from "@detter/shared";
 import type { Goal, MindMap, MindMapInput, MindNode, MindNodeInput, MindNodeKind, Task } from "@detter/shared";
+import { executeCommand } from "@/commands/executor";
 import { db } from "@/db";
 import { deleteEntity, getEntity, saveEntity } from "@/db/repo";
 import { subtreeIds, type MindTree } from "./tree";
@@ -10,10 +11,11 @@ import { subtreeIds, type MindTree } from "./tree";
  * 与其它 feature 一样，全部走 `@/db/repo`：它会补齐 schema 默认值、维护
  * updatedAt/rev/deviceId，并在同一个事务里写 outbox。组件里不允许出现 db.mindNodes.put。
  *
- * 一个刻意的设计：`x == 0 && y == 0` 表示「没手动拖过」，所以
- * - 自动布局不往库里写坐标（避免每加一个节点就写 N 条）；
- * - 拖拽落点写坐标 = 固定（pinned）；
- * - 改变父级时把坐标清零，让节点重新回到自动布局里。
+ * 位置语义（P1「拖动语义统一」之后）：
+ * - `pinned=false`：位置交给自动布局，x/y 只是上次留下的值，不参与渲染；
+ * - `pinned=true` ：用 x/y 渲染，布局不再动它；
+ * - 「固定」不再由 x/y 是否非 0 推断（固定在原点 (0,0) 也是合法的）。
+ * - 批量移动（拖动 / 整理 / 撤销整理）走命令层 `mindmap.move-nodes`，一次事务写完。
  */
 
 function toRow(value: object): Record<string, unknown> {
@@ -111,9 +113,10 @@ export function buildNodeInput(options: CreateNodeOptions, now: number = Date.no
     mapId: options.mapId,
     parentId: options.parentId,
     text: options.text?.slice(0, 500) ?? NEW_NODE_TEXT,
-    // 0/0 = 交给自动布局
+    // 0/0 + pinned=false = 交给自动布局
     x: 0,
     y: 0,
+    pinned: false,
     kind: options.kind ?? "idea",
     refId: options.refId ?? null,
     color: options.color ?? null,
@@ -147,9 +150,9 @@ export function setNodeColor(node: MindNode, color: string | null): Promise<Mind
   return patchNode(node, { color });
 }
 
-/** 拖到空白处：落点写进 x/y，节点从此脱离自动布局。 */
+/** 单个节点拖到空白处：落点写进 x/y 并标记 fixed（批量场景走 moveNodes）。 */
 export function pinNode(node: MindNode, x: number, y: number): Promise<MindNode> {
-  return patchNode(node, { x: Math.round(x), y: Math.round(y) });
+  return patchNode(node, { x: Math.round(x), y: Math.round(y), pinned: true });
 }
 
 /**
@@ -159,7 +162,35 @@ export function pinNode(node: MindNode, x: number, y: number): Promise<MindNode>
  * 若保留拖拽落点，节点会变成 pinned，之后新增兄弟节点时它不会跟着重排。
  */
 export function reparentNode(node: MindNode, parentId: string, sortIndex: number): Promise<MindNode> {
-  return patchNode(node, { parentId, sortIndex, x: 0, y: 0 });
+  return patchNode(node, { parentId, sortIndex, x: 0, y: 0, pinned: false });
+}
+
+/** 批量移动的落点：拖动、整理、撤销整理都产出这个形状。 */
+export interface NodeMove {
+  id: string;
+  x: number;
+  y: number;
+  /** 写完是否固定；撤销整理时按快照回填 */
+  pinned: boolean;
+}
+
+/**
+ * 批量移动节点（走命令层）。
+ *
+ * 为什么批量必须是一条命令：一次 Shift 拖动可能动整棵子树，一次整理动全图，
+ * 逐条写会产生几十个事务、几十条 outbox，中途失败就是半张图错位；
+ * 一条命令 = 一个 plan = 一次事务，撤销也只需要把同一批 id 写回旧值。
+ */
+export function moveNodes(mapId: string, moves: readonly NodeMove[]) {
+  return executeCommand("mindmap.move-nodes", {
+    mapId,
+    moves: moves.map((move) => ({
+      id: move.id,
+      x: move.x,
+      y: move.y,
+      pinned: move.pinned,
+    })),
+  });
 }
 
 /** 删除节点及其整棵子树，返回被删掉的快照（用于撤销）。 */

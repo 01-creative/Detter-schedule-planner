@@ -138,7 +138,24 @@ task.color  →  goal.color  →  #94a3b8（默认灰）
 但它同样要能从右侧卡片上改颜色；如果颜色只存在于 Goal，
 「没有目标的点」就永远只能是灰的，也就退回了「没有交互价值」的老问题。
 
-### 3.7 设置项
+### 3.7 导图节点位置 `pinned`（P1「拖动语义统一」）
+
+`MindNode.pinned: boolean`，默认 `false`。迁移：`apps/api/migrations/0007_mindnode_pinned.sql`
+（`mind_nodes.pinned INTEGER NOT NULL DEFAULT 0`，并把旧数据里 `x/y` 非 0 的 payload 回填成 `pinned: true`）。
+
+```
+pinned = false  位置交给自动布局（x/y 只是上次留下的值，不参与渲染）
+pinned = true   用 x/y 渲染，布局不再动它
+```
+
+为什么不再用「`x/y` 非 0 即手动固定」推断：固定在原点 `(0,0)` 的节点会被后者判成「没拖过」，
+一次布局重排就被拉走。显式字段把「固定在哪儿」和「有没有固定」彻底分开。
+
+客户端另有一次本地归一化（`apps/web/src/features/mindmap/pinned-migration.ts`，
+settings 键 `mindmap.pinVersion`）：旧行没有该字段时按 `x/y` 非 0 补 `pinned: true`，
+只加不减、重复执行安全。
+
+### 3.8 设置项
 
 `settings` 是 `key/value` 表，`value` 为任意 JSON。约定键：
 
@@ -150,6 +167,8 @@ focus.pomodoro           {focusMin, shortBreakMin, longBreakMin, longBreakEvery}
 notify.channels          ["webpush"]
 ai.enabled               boolean
 ai.mcpEnabled            boolean
+mindmap.snapToGrid       boolean   导图「对齐格点」开关（默认 false，关掉不改任何位置）
+mindmap.pinVersion       "pinned-v1"  本地 pinned 迁移的一次性标记
 ```
 
 课程相关（`packages/shared/src/courses.ts` 里的 `COURSE_SETTING_KEYS`）：
@@ -176,7 +195,7 @@ courses.homeworkReminder  {enabled:true, weekday:7, time:"20:00"}  每周作业�
 | `kpis` | sort_index |
 | `kpi_entries` | kpi_id, date |
 | `pomodoro_sessions` | task_id, started_at |
-| `mind_nodes` | map_id, parent_id |
+| `mind_nodes` | map_id, parent_id, pinned |
 | `courses` | archived, goal_id |
 | `assessments` | course_id, status, kind, due_at |
 | `assignments` | course_id, week_no, status, due_at |

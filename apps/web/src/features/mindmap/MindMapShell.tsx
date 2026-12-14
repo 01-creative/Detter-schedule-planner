@@ -8,6 +8,7 @@ import { LoadingState } from "@/components/common/LoadingState";
 import { PageHeading } from "@/components/common/PageHeading";
 import { MindMapStage } from "./MindMapStage";
 import { MapCreateDialog, type CreateMode } from "./MapCreateDialog";
+import { usePinnedMigration } from "./pinned-migration";
 import { removeMindMap } from "./mindmap-actions";
 import { useMindGoals, useMindMaps, useMindNodes, useMindTasks } from "./queries";
 
@@ -19,6 +20,8 @@ import { useMindGoals, useMindMaps, useMindNodes, useMindTasks } from "./queries
  */
 export function MindMapShell() {
   const { toast } = useToast();
+  // 一次性 pinned 迁移（旧数据的「x/y 非 0 = 手动固定」→ 显式 pinned 字段）
+  usePinnedMigration();
   const { data: maps, loading: mapsLoading } = useMindMaps();
   const goals = useMindGoals();
   const tasks = useMindTasks();

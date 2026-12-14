@@ -13,8 +13,8 @@ import { buildMindTree, type MindTree } from "./tree";
  * 三段式计算：
  * 1) 结构段：depth → x，叶子顺序 → row，父节点纵向居中于首尾子节点之间（tidy tree 的简化版），
  *    再折算出 y = row * 64。同一份结构永远得到同一个位置，不做任何随机/历史依赖。
- * 2) 手动段：`x/y` 非 0 的节点视为「手动拖过（pinned）」，用它的坐标覆盖结构位置；
- *    它的子树整体跟着平移，避免一次拖拽把树枝扯断。
+ * 2) 手动段：`pinned` 的节点用库里的 `x/y` 覆盖结构位置；**不再有位移继承**，
+ *    兄弟/父子各算各的，「拖动时谁跟着走」由画布层显式决定（见 drag-plan.ts）。
  * 3) 裁剪段：只把视口 ±400px 内的节点交给 React 渲染（见 cullLayout）。
  *
  * 这里只有纯函数：不读 DOM、不读时间、不写库，因此可以直接单测。
@@ -124,13 +124,18 @@ export function estimateNodeSize(
 }
 
 /**
- * `x/y` 全 0 表示「没手动拖过」。
+ * 节点位置是否已固定。
  *
- * 契约里 x/y 是必填 number（默认 0），没有单独的 pinned 字段，所以用「是否非零」判断：
- * 自动布局永远不会把非根节点放在 (0, 0)（非根节点 |x| ≥ 220），根节点落在 (0,0) 时
- * 自动位置本来就是 (0,0)，两边语义一致。
+ * 权威来源是实体上的 `pinned` 字段，**不再用 `x/y` 是否非 0 推断**：
+ * 固定在原点 (0,0) 的节点用旧规则会被判成「没拖过」，下一次布局就把它拉走。
+ *
+ * 唯一的例外是「迁移前的本地行」：Dexie 读取不做 schema 解析，升级前写下的行
+ * 没有这个字段（`undefined`）。对这种行沿用旧的 x/y 推断，等 pinned-migration 补齐；
+ * 字段一旦存在（true / false）就完全以它为准——`pinned: false` + 非 0 坐标是合法状态，
+ * 表示「坐标留着但位置交给布局」。
  */
-export function isPinnedNode(node: Pick<MindNode, "x" | "y">): boolean {
+export function isPinnedNode(node: { pinned?: boolean; x: number; y: number }): boolean {
+  if (typeof node.pinned === "boolean") return node.pinned;
   return node.x !== 0 || node.y !== 0;
 }
 
@@ -207,9 +212,6 @@ export function layoutMindMap(input: readonly MindNode[]): MindLayout {
   const tree = buildMindTree(input);
   const byId = new Map<string, LayoutNode>();
   const nodes: LayoutNode[] = [];
-  /** 结构位置（未叠加 pinned 平移） */
-  const baseX = new Map<string, number>();
-  const baseY = new Map<string, number>();
   let nextRow = 0;
 
   const build = (id: string): LayoutNode | null => {
@@ -267,8 +269,6 @@ export function layoutMindMap(input: readonly MindNode[]): MindLayout {
       pinned: isPinnedNode(node),
       isRoot,
     };
-    baseX.set(id, x);
-    baseY.set(id, y);
     byId.set(id, layoutNode);
     nodes.push(layoutNode);
     return layoutNode;
@@ -286,21 +286,15 @@ export function layoutMindMap(input: readonly MindNode[]): MindLayout {
   nodes.length = 0;
   nodes.push(...ordered);
 
-  /* 手动位置：pinned 节点用库里的 x/y；它的后代整体跟着平移（不打断树枝）。 */
-  const deltaOf = new Map<string, { x: number; y: number }>();
+  /* 手动位置：每个节点各管各的 —— pinned 用库里的 x/y，其余用结构位置。
+     刻意不再「子节点继承父节点位移」：那正是「拖过的子节点不跟着走、没拖过的跟着走」
+     这种同一张图两种行为的来源。拖动语义（只动自己 / 整棵子树）现在由画布层显式决定，
+     布局只回答「这一层的节点坐标到底信谁」。 */
   for (const id of tree.order) {
     const layoutNode = byId.get(id);
-    if (!layoutNode) continue;
-    const parentId = layoutNode.parentId;
-    const inherited = parentId ? deltaOf.get(parentId) : undefined;
-    let delta = inherited ?? { x: 0, y: 0 };
-    if (layoutNode.pinned) {
-      const node = layoutNode.node;
-      delta = { x: node.x - (baseX.get(id) ?? 0), y: node.y - (baseY.get(id) ?? 0) };
-    }
-    deltaOf.set(id, delta);
-    layoutNode.x += delta.x;
-    layoutNode.y += delta.y;
+    if (!layoutNode || !layoutNode.pinned) continue;
+    layoutNode.x = layoutNode.node.x;
+    layoutNode.y = layoutNode.node.y;
   }
 
   const edges: LayoutEdge[] = [];

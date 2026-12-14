@@ -396,9 +396,17 @@ export const MindNodeSchema = z.object({
   mapId: z.string(),
   parentId: z.string().nullable().default(null),
   text: z.string().default(""),
-  /** 画布绝对坐标（px） */
+  /** 画布绝对坐标（px）；只有 pinned=true 时才被布局使用 */
   x: z.number().default(0),
   y: z.number().default(0),
+  /**
+   * 位置是否已固定（手动拖动 / 整理过）。
+   *
+   * 为什么要有独立字段而不是「x/y 非 0 即固定」：固定在原点 (0,0) 的节点
+   * 会被后者判成「没拖过」，一重排就被布局拉走。显式字段让「固定在哪儿」
+   * 与「有没有固定」彻底分开。
+   */
+  pinned: z.boolean().default(false),
   kind: MindNodeKindSchema.default("idea"),
   /** kind=goal/task/kr 时指向的实体 */
   refId: z.string().nullable().default(null),

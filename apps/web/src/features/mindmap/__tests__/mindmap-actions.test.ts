@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { TaskSchema } from "@detter/shared";
 import type { Task } from "@detter/shared";
 import { db } from "@/db";
-import { createMindMap, createNode, patchNode } from "../mindmap-actions";
+import { createMindMap, createNode, moveNodes, patchNode } from "../mindmap-actions";
 import {
   convertNodeToTask,
   deleteSubtree,
@@ -37,7 +37,7 @@ async function aliveNodes() {
 }
 
 describe("建图与建节点", () => {
-  it("落库时补齐默认值：坐标为 0（交给自动布局）、未折叠、无颜色", async () => {
+  it("落库时补齐默认值：坐标为 0（交给自动布局）、未固定、未折叠、无颜色", async () => {
     const map = await createMindMap({ title: "  学英语  " });
     expect(map.title).toBe("学英语");
     expect(map.viewportZoom).toBe(1);
@@ -50,6 +50,7 @@ describe("建图与建节点", () => {
       text: "根",
       x: 0,
       y: 0,
+      pinned: false,
       kind: "idea",
       refId: null,
       collapsed: false,
@@ -57,7 +58,7 @@ describe("建图与建节点", () => {
     });
   });
 
-  it("拖到空白 → 写坐标；拖到节点上 → 改父级并清空坐标", async () => {
+  it("拖到空白 → 写坐标并固定；拖到节点上 → 改父级、清空坐标并解除固定", async () => {
     const map = await createMindMap({ title: "图" });
     const root = await createNode({ mapId: map.id, parentId: null, text: "根" });
     const child = await createNode({ mapId: map.id, parentId: root.id, text: "子", sortIndex: 0 });
@@ -65,11 +66,41 @@ describe("建图与建节点", () => {
     const pinned = await pinNode(child, 320.6, -48.2);
     expect(pinned.x).toBe(321);
     expect(pinned.y).toBe(-48);
+    expect(pinned.pinned).toBe(true);
 
     const moved = await reparentNode(pinned, root.id, 2);
     expect(moved.parentId).toBe(root.id);
     expect(moved.sortIndex).toBe(2);
     expect([moved.x, moved.y]).toEqual([0, 0]);
+    expect(moved.pinned).toBe(false);
+  });
+
+  it("批量移动走命令层：一次事务写完整组坐标与固定状态", async () => {
+    const map = await createMindMap({ title: "图" });
+    const root = await createNode({ mapId: map.id, parentId: null, text: "根" });
+    const child = await createNode({ mapId: map.id, parentId: root.id, text: "子", sortIndex: 0 });
+
+    await moveNodes(map.id, [
+      { id: root.id, x: 120, y: 96, pinned: true },
+      { id: child.id, x: 216, y: 96, pinned: true },
+    ]);
+
+    expect(await db.mindNodes.get(root.id)).toMatchObject({ x: 120, y: 96, pinned: true });
+    expect(await db.mindNodes.get(child.id)).toMatchObject({ x: 216, y: 96, pinned: true });
+    // 一次命令 = 一个 outbox 事务批次，两条节点各推一条 op（不重复、不丢）
+    const ops = await db.outbox.toArray();
+    expect(ops.filter((op) => op.entity === "mindNode" && op.entityId === child.id)).toHaveLength(2);
+  });
+
+  it("批量移动跨图写入被拒绝（mapId 校验）", async () => {
+    const map = await createMindMap({ title: "图" });
+    const other = await createMindMap({ title: "另一张" });
+    const root = await createNode({ mapId: map.id, parentId: null, text: "根" });
+
+    await expect(
+      moveNodes(other.id, [{ id: root.id, x: 24, y: 24, pinned: true }]),
+    ).rejects.toMatchObject({ code: "validation_error" });
+    expect(await db.mindNodes.get(root.id)).toMatchObject({ x: 0, y: 0, pinned: false });
   });
 });
 

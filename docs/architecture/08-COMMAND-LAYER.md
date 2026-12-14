@@ -80,6 +80,11 @@ export const taskCreate = defineCommand({
 | `capture.add` / `inbox.triage`                                                | 人的入口与 AI 的入口都在这里汇合                                         |
 | `inbox.merge` / `inbox.split` / `inbox.retext`                                | 收件箱的手工调整（合并 / 拆分 / 改原文），粘贴进来的清单被拆错时能就地修 |
 | `course.addAssessment`                                                        | 现有两套实现最典型的一处（会自动建日程）                                 |
+| `mindmap.move-nodes`                                                          | 拖动 / Shift 整棵子树 / 多选 / 整理 / 撤销整理，本质都是「一批节点换坐标」 |
+
+`mindmap.move-nodes` 值得单独说明：一次 Shift 拖动可能动一整棵子树，一次「整理」动全图。
+逐条写会产生几十个独立事务与几十条 outbox，中途失败就是半张图错位；做成一条批量命令后
+「一条命令 = 一个事务」，撤销整理也只是把同一批 id 按快照写回旧坐标与 `pinned`。
 
 其余命令按同一模板增量迁移，**不要求一次迁完**；未迁移的旧路径保持可用。
 

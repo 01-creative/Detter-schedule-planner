@@ -3,6 +3,7 @@ import type { CommandContext, CommandPlan, CommandRead } from "./plan.ts";
 import { taskComplete, taskCreate, taskDelete, taskMove, taskUpdate } from "./task.ts";
 import { captureAdd, inboxMerge, inboxRetext, inboxSplit, inboxTriage } from "./capture.ts";
 import { courseAddAssessment } from "./course.ts";
+import { mindmapMoveNodes } from "./mindmap.ts";
 
 /**
  * 命令注册表（P1 首批）。
@@ -23,6 +24,7 @@ export const COMMANDS = {
   "inbox.split": inboxSplit,
   "inbox.retext": inboxRetext,
   "course.addAssessment": courseAddAssessment,
+  "mindmap.move-nodes": mindmapMoveNodes,
 } as const;
 
 export type CommandName = keyof typeof COMMANDS;
@@ -150,3 +152,4 @@ export * from "./plan.ts";
 export * from "./task.ts";
 export * from "./capture.ts";
 export * from "./course.ts";
+export * from "./mindmap.ts";

@@ -16,10 +16,11 @@ import { isEdgeSelected, type LayoutEdge } from "./layout";
 
 export interface MindEdgesProps {
   edges: readonly LayoutEdge[];
-  selectedId: string | null;
+  /** 选中的节点（可能是多个）：与其中任意一个相连的线都高亮 */
+  selectedIds: readonly string[];
 }
 
-function MindEdgesInner({ edges, selectedId }: MindEdgesProps) {
+function MindEdgesInner({ edges, selectedIds }: MindEdgesProps) {
   return (
     <svg
       aria-hidden="true"
@@ -30,7 +31,7 @@ function MindEdgesInner({ edges, selectedId }: MindEdgesProps) {
       style={{ overflow: "visible" }}
     >
       {edges.map((edge) => {
-        const selected = isEdgeSelected(edge, selectedId);
+        const selected = selectedIds.some((id) => isEdgeSelected(edge, id));
         return (
           <path
             key={edge.id}

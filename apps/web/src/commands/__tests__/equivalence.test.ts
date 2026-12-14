@@ -1,12 +1,13 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { beforeEach, describe, expect, it } from "vitest";
-import { ENTITY_TABLES, type EntityName, type EntityOp } from "@detter/shared";
+import { ENTITY_TABLES, MindNodeSchema, type EntityName, type EntityOp } from "@detter/shared";
 import { db } from "@/db";
 import { LOCAL_TABLE } from "@/db/repo";
 import { createNodeDb } from "../../../../api/src/db/node.ts";
 import { runMigrations } from "../../../../api/src/db/migrate.ts";
 import { executeCommand as executeOnServer } from "../../../../api/src/commands/executor.ts";
+import { insertEntityStatement } from "../../../../api/src/repo/crud.ts";
 import { executeCommand as executeLocally } from "../executor";
 
 /**
@@ -155,7 +156,7 @@ function normalize(
 /*                                  两侧读取                                    */
 /* -------------------------------------------------------------------------- */
 
-const ENTITIES: EntityName[] = ["task", "inbox", "course", "assessment"];
+const ENTITIES: EntityName[] = ["task", "inbox", "course", "assessment", "mindNode"];
 
 async function readLocalSide(plans: EntityOp[][]) {
   const entities: RawEntity[] = [];
@@ -263,8 +264,31 @@ interface Step {
   input: Record<string, unknown>;
 }
 
-async function runBoth(steps: Step[]) {
+/**
+ * 夹具：命令执行前先在**两侧**写入同样的行。
+ *
+ * 只用于「命令本身不负责创建实体」的场景（例如导图节点目前没有创建命令）。
+ * 两侧都刻意绕过 outbox / changes：夹具是初始状态，不该被当成命令产生的变更。
+ */
+interface Fixture {
+  mindNodes?: ReadonlyArray<Record<string, unknown>>;
+}
+
+async function seedFixture(
+  server: Awaited<ReturnType<typeof createServer>>,
+  fixture: Fixture = {},
+): Promise<void> {
+  for (const row of fixture.mindNodes ?? []) {
+    const payload = MindNodeSchema.parse(row);
+    await db.mindNodes.put(payload);
+    const statement = insertEntityStatement("mindNode", USER, payload);
+    await server.db.run(statement.sql, statement.params ?? []);
+  }
+}
+
+async function runBoth(steps: Step[], fixture: Fixture = {}) {
   const server = await createServer();
+  await seedFixture(server, fixture);
   const localPlans: EntityOp[][] = [];
   const serverPlans: EntityOp[][] = [];
 
@@ -285,8 +309,8 @@ async function runBoth(steps: Step[]) {
   return { localSide, serverSide };
 }
 
-async function expectEquivalent(steps: Step[]) {
-  const { localSide, serverSide } = await runBoth(steps);
+async function expectEquivalent(steps: Step[], fixture: Fixture = {}) {
+  const { localSide, serverSide } = await runBoth(steps, fixture);
   // 归一化后的结构：{ entities, ops, effects }；失败时 vitest 会打印两侧差异
   expect(serverSide).toEqual(localSide);
 }
@@ -408,5 +432,102 @@ describe("等价性：同一命令，客户端执行器 vs 服务端执行器", 
         input: { id: "inbox-eq-1", rawText: "明天下午3点 交作业 #作业" },
       },
     ]);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/*                            mindmap.move-nodes                              */
+/* -------------------------------------------------------------------------- */
+
+const MAP_ID = "map-eq-1";
+
+function mindNodeRow(overrides: Record<string, unknown> = {}) {
+  return {
+    mapId: MAP_ID,
+    parentId: null,
+    text: "节点",
+    createdAt: NOW - 1000,
+    updatedAt: NOW - 1000,
+    ...overrides,
+  };
+}
+
+describe("等价性：mindmap.move-nodes（拖动 / 整理 / 撤销整理共用的批量写）", () => {
+  it("批量拖动落点：坐标与 pinned 在两侧一致", async () => {
+    await expectEquivalent(
+      [
+        {
+          command: "mindmap.move-nodes",
+          input: {
+            mapId: MAP_ID,
+            moves: [
+              { id: "n-root", x: 120, y: 96, pinned: true },
+              { id: "n-child", x: 336, y: 120, pinned: true },
+            ],
+          },
+        },
+      ],
+      {
+        mindNodes: [
+          mindNodeRow({ id: "n-root", text: "根" }),
+          mindNodeRow({ id: "n-child", parentId: "n-root", text: "子", sortIndex: 0 }),
+        ],
+      },
+    );
+  });
+
+  it("撤销整理：pinned 一起回填（true → false 也原样写下去）", async () => {
+    await expectEquivalent(
+      [
+        {
+          command: "mindmap.move-nodes",
+          input: {
+            mapId: MAP_ID,
+            moves: [
+              { id: "n-root", x: 216, y: 96, pinned: false },
+              { id: "n-child", x: 432, y: 96, pinned: false },
+            ],
+          },
+        },
+      ],
+      {
+        mindNodes: [
+          mindNodeRow({ id: "n-root", text: "根", x: 216, y: 96, pinned: true }),
+          mindNodeRow({
+            id: "n-child",
+            parentId: "n-root",
+            text: "子",
+            sortIndex: 0,
+            x: 432,
+            y: 96,
+            pinned: true,
+          }),
+        ],
+      },
+    );
+  });
+
+  it("跨图写入被拒绝：两侧报同一个错误码，且不留下半条数据", async () => {
+    const server = await createServer();
+    await seedFixture(server, {
+      mindNodes: [mindNodeRow({ id: "n-root", mapId: "map-other", text: "根" })],
+    });
+    const input = { mapId: MAP_ID, moves: [{ id: "n-root", x: 24, y: 24 }] };
+
+    await expect(
+      executeLocally("mindmap.move-nodes", input, { now: NOW, deviceId: DEVICE }),
+    ).rejects.toMatchObject({ code: "validation_error" });
+    await expect(
+      executeOnServer({ db: server.db, userId: USER, deviceId: DEVICE, now: NOW }, "mindmap.move-nodes", input),
+    ).rejects.toMatchObject({ code: "validation_error" });
+
+    // 被拒绝的命令不能在两侧留下写入
+    expect(await db.mindNodes.get("n-root")).toMatchObject({ x: 0, y: 0, pinned: false });
+    expect(await db.outbox.count()).toBe(0);
+    const rows = await server.db.all<{ payload: string }>(
+      "SELECT payload FROM mind_nodes WHERE user_id = ?",
+      [USER],
+    );
+    expect(JSON.parse(rows[0]!.payload)).toMatchObject({ x: 0, y: 0, pinned: false });
   });
 });

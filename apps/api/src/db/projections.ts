@@ -20,7 +20,7 @@ export const PROJECTION_COLUMNS: Record<EntityName, string[]> = {
   kpiEntry: ["kpi_id", "date"],
   pomodoro: ["task_id", "started_at"],
   mindMap: ["goal_id"],
-  mindNode: ["map_id", "parent_id"],
+  mindNode: ["map_id", "parent_id", "pinned"],
   course: ["archived", "goal_id"],
   assessment: ["course_id", "status", "kind", "due_at"],
   assignment: ["course_id", "week_no", "status", "due_at"],
@@ -100,6 +100,8 @@ function projectValue(entity: EntityName, column: string, payload: Payload): Sql
     case "mindNode":
       if (column === "map_id") return asText(payload.mapId);
       if (column === "parent_id") return nullableText(payload.parentId);
+      // 位置是否已固定；投影成 0/1，与 payload.pinned 同义（列只是索引骨架）
+      if (column === "pinned") return payload.pinned === true ? 1 : 0;
       return null;
     case "course":
       // archived 是布尔，投影成 0/1 才能直接进 WHERE
