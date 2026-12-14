@@ -10,11 +10,12 @@ import type {
   MouseEvent as ReactMouseEvent,
   PointerEvent as ReactPointerEvent,
 } from "react";
-import type { Goal, Quadrant, Task } from "@detter/shared";
+import type { Course, Goal, Quadrant, Task } from "@detter/shared";
 import { QUADRANT_META } from "@detter/shared";
 import { cn } from "@detter/ui";
 import { formatWhen } from "@/lib/format";
-import { resolveTaskColor } from "@/lib/task-color";
+import { courseIdFromTags, resolveTaskColor } from "@/lib/task-color";
+import { taskNumber } from "@/lib/task-label";
 import { PlaneAxes, PlaneBackdrop, PlaneQuadrantHeaders } from "./PlaneChrome";
 import { PlaneTaskMarker } from "./PlaneTaskMarker";
 import { InlineComposer } from "./InlineComposer";
@@ -43,6 +44,7 @@ import { useMediaQuery } from "./useMediaQuery";
 export interface QuadrantPlaneProps {
   tasks: Task[];
   goalsById: Map<string, Goal>;
+  coursesById: Map<string, Course>;
   stats: BoardStats;
   selectedId: string | null;
   overQuadrant: Quadrant | null;
@@ -126,6 +128,7 @@ function roundPoint(point: PlanePoint): PlanePoint {
 export function QuadrantPlane({
   tasks,
   goalsById,
+  coursesById,
   stats,
   selectedId,
   overQuadrant,
@@ -143,6 +146,15 @@ export function QuadrantPlane({
   onComposerSubmit,
   onComposerCancel,
 }: QuadrantPlaneProps) {
+  /** 任务绑定的课程（标签 `course:<id>`）；平面圆点、悬停卡、右栏共用这一条规则 */
+  const courseOf = useCallback(
+    (task: Task): Course | null => {
+      const id = courseIdFromTags(task.tags);
+      return id ? (coursesById.get(id) ?? null) : null;
+    },
+    [coursesById],
+  );
+
   const phone = useMediaQuery("(max-width: 640px)");
   const planeRef = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
@@ -605,6 +617,7 @@ export function QuadrantPlane({
           key={task.id}
           task={task}
           goal={task.goalId ? (goalsById.get(task.goalId) ?? null) : null}
+    course={courseOf(task)}
           point={point}
           quadrant={quadrant}
           selected={selectedId === task.id}
@@ -688,7 +701,7 @@ export function QuadrantPlane({
               ),
             }}
           />
-          <p className="plane-peek-title">{peek.marker.task.title}</p>
+          <p className="plane-peek-title">{taskNumber(peek.marker.task)} {peek.marker.task.title}</p>
           <p className="plane-peek-meta">
             {formatWhen(peek.marker.task)} · Q{peek.marker.quadrant}{" "}
             {QUADRANT_META[peek.marker.quadrant].short}

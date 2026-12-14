@@ -6,14 +6,15 @@ import {
   Circle,
   ListChecks,
   Plus,
-  Tag as TagIcon,
   Trash2,
   X,
 } from "lucide-react";
-import type { Goal, Quadrant, Task } from "@detter/shared";
+import type { Course, Goal, Quadrant, Task } from "@detter/shared";
 import { QUADRANT_META, QUADRANT_ORDER, shortId } from "@detter/shared";
 import { Badge, Button, Input, Sheet, Switch, Textarea, cn } from "@detter/ui";
 import { formatDateLabel, formatRelative } from "@/lib/format";
+import { TagField } from "./TagField";
+import { taskNumber } from "@/lib/task-label";
 
 /**
  * 任务详情面板。
@@ -25,6 +26,8 @@ import { formatDateLabel, formatRelative } from "@/lib/format";
 export interface TaskDetailPanelProps {
   task: Task | null;
   goals: Goal[];
+  /** 课程用于两件事：解析 `course:<id>` 绑定、给圆点/卡片上色 */
+  courses: Course[];
   side: "bottom" | "right";
   onClose: () => void;
   onPatch: (task: Task, patch: Partial<Task>) => void;
@@ -51,21 +54,13 @@ function fromInputValue(value: string): number | null {
   return Number.isFinite(ts) ? ts : null;
 }
 
-function parseTags(value: string): string[] {
-  const seen = new Set<string>();
-  for (const raw of value.split(/[\s,，、]+/)) {
-    const tag = raw.replace(/^#/, "").trim();
-    if (tag) seen.add(tag);
-  }
-  return [...seen];
-}
-
 const FIELD =
   "h-9 w-full rounded-md border border-border-strong bg-surface-solid px-2.5 text-body text-ink-900 placeholder:text-ink-300 focus:border-accent focus-visible:outline-2 focus-visible:outline-accent/40";
 
 export function TaskDetailPanel({
   task,
   goals,
+  courses,
   side,
   onClose,
   onPatch,
@@ -75,7 +70,6 @@ export function TaskDetailPanel({
 }: TaskDetailPanelProps) {
   const [title, setTitle] = useState("");
   const [notes, setNotes] = useState("");
-  const [tagsText, setTagsText] = useState("");
   const [checkText, setCheckText] = useState("");
   const taskRef = useRef<Task | null>(task);
   taskRef.current = task;
@@ -84,7 +78,6 @@ export function TaskDetailPanel({
     if (!task) return;
     setTitle(task.title);
     setNotes(task.notes);
-    setTagsText(task.tags.join(" "));
     setCheckText("");
     // 只在切换任务时重置草稿；任务本身被保存后不要覆盖用户正在输的内容
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -120,10 +113,8 @@ export function TaskDetailPanel({
     const nextTitle = title.trim();
     if (nextTitle && nextTitle !== current.title) next.title = nextTitle;
     if (notes !== current.notes) next.notes = notes;
-    const nextTags = parseTags(tagsText);
-    if (nextTags.join("|") !== current.tags.join("|")) next.tags = nextTags;
     if (Object.keys(next).length > 0) onPatch(current, next);
-  }, [title, notes, tagsText, onPatch]);
+  }, [title, notes, onPatch]);
 
   const handleOpenChange = (open: boolean) => {
     if (open) return;
@@ -140,7 +131,7 @@ export function TaskDetailPanel({
       open
       onOpenChange={handleOpenChange}
       side={side}
-      title="任务详情"
+      title={task ? (Number(task.seq ?? 0) > 0 ? `${taskNumber(task)} · 任务详情` : "任务详情") : "任务详情"}
       description="拖动平面上的圆点调整位置；双击圆点切换完成。"
       footer={
         <div className="flex items-center gap-2">
@@ -294,37 +285,17 @@ export function TaskDetailPanel({
           </div>
 
           <div className="mt-3">
-            <Field label="标签">
-              <div className="relative">
-                <TagIcon
-                  className="pointer-events-none absolute top-2.5 left-2.5 size-3.5 text-ink-300"
-                  aria-hidden="true"
-                />
-                <input
-                  value={tagsText}
-                  aria-label="标签，空格分隔"
-                  placeholder="学习 健康"
-                  onChange={(event) => setTagsText(event.target.value)}
-                  onBlur={() => {
-                    const next = parseTags(tagsText);
-                    if (next.join("|") !== task.tags.join("|")) patch({ tags: next });
-                  }}
-                  className={cn(FIELD, "pl-8")}
-                />
-              </div>
+            <Field label="标签 / 课程">
+              {/*
+                用 TagField 而不是裸输入框：课程绑定在数据里是 `course:<id>` 标签，
+                直接把那串 uuid 甩给用户等于让人背主键。这里打「概统」就能联想。
+              */}
+              <TagField
+                tags={task.tags}
+                courses={courses}
+                onChange={(next) => patch({ tags: next })}
+              />
             </Field>
-            {task.tags.length > 0 && (
-              <div className="mt-1.5 flex flex-wrap gap-1">
-                {task.tags.map((tag) => (
-                  <span
-                    key={tag}
-                    className="rounded-full bg-surface-sunken px-1.5 text-micro text-ink-500"
-                  >
-                    #{tag}
-                  </span>
-                ))}
-              </div>
-            )}
           </div>
         </section>
 

@@ -9,7 +9,7 @@ import { ConfirmDialog } from "@/components/common/ConfirmDialog";
 import { createTaskFromGoal } from "@/features/goals/goal-actions";
 import { openGoalDialog } from "@/features/goals/goal-dialog";
 import { useQuadrantDrag } from "./DragProvider";
-import { useAllGoals, useBoardTasks } from "./queries";
+import { useAllCourses, useAllGoals, useBoardTasks } from "./queries";
 import { useIsMobile } from "./useMediaQuery";
 import { computeBoardStats } from "./stats";
 import {
@@ -89,6 +89,7 @@ function fallbackCopy(text: string): boolean {
 export function QuadrantBoard() {
   const { data: tasks, loading } = useBoardTasks();
   const goals = useAllGoals();
+  const courses = useAllCourses();
   const { draggingKind, overQuadrant, isClickSuppressed, setDropHandlers } = useQuadrantDrag();
   const { toast } = useToast();
   const isMobile = useIsMobile();
@@ -125,6 +126,7 @@ export function QuadrantBoard() {
 
   const tasksById = useMemo(() => new Map(tasks.map((task) => [task.id, task])), [tasks]);
   const goalsById = useMemo(() => new Map(goals.map((goal) => [goal.id, goal])), [goals]);
+  const coursesById = useMemo(() => new Map(courses.map((course) => [course.id, course])), [courses]);
   goalsByIdRef.current = goalsById;
 
   const stats = useMemo(() => computeBoardStats(tasks), [tasks]);
@@ -607,6 +609,7 @@ export function QuadrantBoard() {
         <QuadrantPlane
           tasks={tasks}
           goalsById={goalsById}
+          coursesById={coursesById}
           stats={stats}
           selectedId={selectedId}
           overQuadrant={overQuadrant}
@@ -666,6 +669,7 @@ export function QuadrantBoard() {
       <TaskDetailPanel
         task={detailTask}
         goals={goals}
+        courses={courses}
         side={isMobile ? "bottom" : "right"}
         onClose={() => setDetailId(null)}
         onPatch={(task, patch) => {

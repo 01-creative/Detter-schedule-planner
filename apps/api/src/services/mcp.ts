@@ -346,7 +346,7 @@ async function handleListTasks(ctx: McpCallContext, args: JsonObject): Promise<T
 }
 
 async function handleGetTask(ctx: McpCallContext, args: JsonObject): Promise<ToolOutcome> {
-  const id = requireStringArg(args, "id", 200);
+  const id = await resolveTaskRef(ctx, requireStringArg(args, "id", 200));
   const task = await readPayload(ctx.db, "task", ctx.userId, id);
   if (!task) throw ApiError.notFound("任务不存在");
   return { data: task };
@@ -388,7 +388,7 @@ async function handleCreateTask(ctx: McpCallContext, args: JsonObject): Promise<
 }
 
 async function handleUpdateTask(ctx: McpCallContext, args: JsonObject): Promise<ToolOutcome> {
-  const id = requireStringArg(args, "id", 200);
+  const id = await resolveTaskRef(ctx, requireStringArg(args, "id", 200));
   const patch: JsonObject = {};
 
   const title = optionalStringArg(args, "title", 500);
@@ -427,7 +427,7 @@ async function handleUpdateTask(ctx: McpCallContext, args: JsonObject): Promise<
 }
 
 async function handleCompleteTask(ctx: McpCallContext, args: JsonObject): Promise<ToolOutcome> {
-  const id = requireStringArg(args, "id", 200);
+  const id = await resolveTaskRef(ctx, requireStringArg(args, "id", 200));
   const result = await runCommand(commandContext(ctx), "task.complete", { id });
   // 已经完成时命令不写库（幂等），这里补读一次当前版本
   const task = findRow(result, "task")?.payload ?? (await readPayload(ctx.db, "task", ctx.userId, id));
@@ -436,7 +436,7 @@ async function handleCompleteTask(ctx: McpCallContext, args: JsonObject): Promis
 }
 
 async function handleDeleteTask(ctx: McpCallContext, args: JsonObject): Promise<ToolOutcome> {
-  const id = requireStringArg(args, "id", 200);
+  const id = await resolveTaskRef(ctx, requireStringArg(args, "id", 200));
   const result = await runCommand(commandContext(ctx), "task.delete", { id });
   const task = findRow(result, "task")?.payload;
   return {
@@ -1061,7 +1061,7 @@ const oneOf = (values: readonly string[], description: string): Record<string, u
   description,
 });
 
-const ID_DESC = "实体 ID（uuidv7 字符串）";
+const ID_DESC = "实体 ID（uuidv7 字符串）；任务也可以直接传人类可读编号，如 T-12";
 const QUADRANT_DESC = "四象限：1=重要且紧急，2=重要不紧急，3=紧急不重要，4=不重要不紧急";
 
 export const MCP_TOOL_DEFS: McpToolDef[] = [
@@ -1513,4 +1513,25 @@ export async function callMcpTool(
   }
 
   return outcome.data;
+}
+
+/**
+ * 把「T-12」解析成任务 id。
+ *
+ * 用户要的是「跟 AI 说话能指着它」，所以 AI 应该可以直接说 T-12；
+ * 不匹配这个格式就原样返回（当普通 id 用）。
+ */
+function taskNumberOf(value: string): number | null {
+  const match = /^T-?(\d+)$/i.exec(value.trim());
+  return match ? Number(match[1]) : null;
+}
+
+async function resolveTaskRef(ctx: McpCallContext, raw: string): Promise<string> {
+  const seq = taskNumberOf(raw);
+  if (seq === null) return raw;
+  const row = await ctx.db.first<{ id: string }>(
+    "SELECT id FROM tasks WHERE user_id = ? AND seq = ?",
+    [ctx.userId, seq],
+  );
+  return row?.id ?? raw;
 }

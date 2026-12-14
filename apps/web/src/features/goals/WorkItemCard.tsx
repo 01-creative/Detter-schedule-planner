@@ -1,9 +1,10 @@
-import type { Goal, Task } from "@detter/shared";
+import type { Course, Goal, Task } from "@detter/shared";
 import { QUADRANT_META } from "@detter/shared";
 import { Menu, Popover, cn } from "@detter/ui";
 import { Check, MoreHorizontal, RotateCcw, Target, Trash2 } from "lucide-react";
 import { formatShortDate } from "@/lib/format";
 import { resolveTaskColor } from "@/lib/task-color";
+import { taskNumber } from "@/lib/task-label";
 import { quadrantFromPosition, resolveTaskPoint } from "@/features/quadrant/geometry";
 import { GOAL_COLORS } from "./goal-visuals";
 import { axisReadout, isOverdue } from "./work-items";
@@ -25,6 +26,7 @@ import { axisReadout, isOverdue } from "./work-items";
 export interface WorkItemCardProps {
   task: Task;
   goal: Goal | null;
+  course: Course | null;
   onOpen: (task: Task) => void;
   onOpenCoordinates: (task: Task) => void;
   onSetColor: (task: Task, color: string | null) => void;
@@ -36,6 +38,7 @@ export interface WorkItemCardProps {
 export function WorkItemCard({
   task,
   goal,
+  course,
   onOpen,
   onOpenCoordinates,
   onSetColor,
@@ -45,7 +48,7 @@ export function WorkItemCard({
 }: WorkItemCardProps) {
   const point = resolveTaskPoint(task);
   const quadrant = quadrantFromPosition(point.x, point.y);
-  const color = resolveTaskColor(task, goal);
+  const color = resolveTaskColor(task, goal, course);
   const done = task.status === "done";
   const dropped = task.status === "dropped";
   const due = typeof task.dueAt === "number" ? task.dueAt : null;
@@ -151,6 +154,9 @@ export function WorkItemCard({
               (done || dropped) && "text-ink-300 line-through",
             )}
           >
+            {Number(task.seq ?? 0) > 0 && (
+              <span className="tabular mr-1 text-micro font-normal text-ink-400">{taskNumber(task)}</span>
+            )}
             {task.title}
           </button>
 

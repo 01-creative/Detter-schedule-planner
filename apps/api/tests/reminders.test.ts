@@ -177,18 +177,31 @@ describe("提醒时间点计算", () => {
     ...patch,
   });
 
-  it("优先用 startAt；offset 去重并升序；过去的时间点与 8 天后的都不取", () => {
+  it("优先用 startAt；offset 去重并升序；24 小时前的丢掉、8 天后的不取", () => {
     const base = BASE + 60 * MINUTE;
     const fireTimes = computeFireTimes(
       task({ startAt: base, dueAt: base + 5 * HOUR, remindOffsets: [10, 5, 5, 0, 70] }),
       BASE,
     );
-    // 70 分钟前的时间点已经过去（< now），必须被丢掉
-    expect(fireTimes).toEqual([base - 10 * MINUTE, base - 5 * MINUTE, base]);
+    // base - 70 分钟 = now - 10 分钟，落在 24 小时补偿窗口内，必须保留
+    expect(fireTimes).toEqual([base - 70 * MINUTE, base - 10 * MINUTE, base - 5 * MINUTE, base]);
 
     expect(computeFireTimes(task({ startAt: BASE + 8 * DAY }), BASE)).toEqual([]);
     expect(computeFireTimes(task({ startAt: null, dueAt: BASE + HOUR }), BASE)).toEqual([BASE + HOUR]);
     expect(computeFireTimes(task({ remindOffsets: [5] }), BASE)).toEqual([]);
+  });
+
+  it("服务器停机期间错过的提醒要补进窗口（否则过期了永远等不到）", () => {
+    const fireAt = BASE - 3 * HOUR;
+    // 3 小时前到点：原来会被 `fireAt >= now` 丢掉，现在必须能落库
+    expect(computeFireTimes(task({ startAt: fireAt, remindOffsets: [0] }), BASE)).toEqual([fireAt]);
+
+    // 超过 24 小时的老提醒仍然不进窗口（投递侧会标 expired）
+    expect(computeFireTimes(task({ startAt: BASE - 25 * HOUR, remindOffsets: [0] }), BASE)).toEqual([]);
+
+    // 边界：正好 24 小时前仍收
+    const edge = BASE - 24 * HOUR;
+    expect(computeFireTimes(task({ startAt: edge, remindOffsets: [0] }), BASE)).toEqual([edge]);
   });
 
   it("等于 now 的提醒点要保留（「现在就到期」的任务必须能提醒）", () => {

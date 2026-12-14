@@ -1,4 +1,4 @@
-﻿/* Detter 搴旂敤灞傛牱寮忥細鍙斁 Tailwind 鍏ュ彛銆佸唴瀹规壂鎻忚矾寰勪笌銆屽簲鐢ㄦ墠鏈夈€嶇殑缁勫悎鏍峰紡銆?*/
+/* Detter 搴旂敤灞傛牱寮忥細鍙斁 Tailwind 鍏ュ彛銆佸唴瀹规壂鎻忚矾寰勪笌銆屽簲鐢ㄦ墠鏈夈€嶇殑缁勫悎鏍峰紡銆?*/
 
 /* Tailwind v4 娌℃湁 tailwind.config.js锛欯theme 浠ょ墝涓庡伐鍏风被閮界敱 CSS 椹卞姩銆?   璁捐浠ょ墝鍦?packages/ui/src/styles/tokens.css锛岃繖閲屽繀椤荤敤 @import 寮曞叆锛?   鍥犱负 @theme 涓庡伐鍏风被瑕佸湪鍚屼竴娆＄紪璇戦噷鍚堝苟锛屽垎寮€ import 浼氭嬁涓嶅埌鑷畾涔夐鑹层€?*/
 @import "tailwindcss";
@@ -395,6 +395,83 @@
     opacity: 0.4;
   }
 
+  /* ------------------------------------------------------------------ */
+  /*                        紧迫度：圆点的呼吸与闪烁                        */
+  /* ------------------------------------------------------------------ */
+
+  /*
+   * 只有圆点动，卡片和标签一律不动——一圈点同时呼吸还能当背景纹理看，
+   * 一圈卡片同时呼吸就只剩噪音。
+   *
+   * 节奏由 urgency.ts 算好，通过 --dot-period / --dot-scale 传进来：
+   *   3 天外   calm     不动
+   *   3 天→2h  soon     周期 5s→2s，放大 1.20→1.32
+   *   2h内     critical 闪烁 + 淡淡十字光
+   *   已过期   overdue  闪烁 + 淡红底光
+   */
+  @keyframes plane-dot-breathe {
+    0%,
+    100% {
+      transform: scale(1);
+    }
+    50% {
+      transform: scale(var(--dot-scale, 1.2));
+    }
+  }
+
+  @keyframes plane-dot-flash {
+    0%,
+    100% {
+      opacity: 1;
+      transform: scale(1);
+    }
+    50% {
+      opacity: 0.45;
+      transform: scale(var(--dot-scale, 1.1));
+    }
+  }
+
+  .plane-dot.is-soon {
+    animation: plane-dot-breathe var(--dot-period, 5000ms) ease-in-out infinite;
+  }
+
+  .plane-dot.is-critical,
+  .plane-dot.is-overdue {
+    animation: plane-dot-flash var(--dot-period, 1400ms) ease-in-out infinite;
+  }
+
+  /* 十字光：两条细线叠成 + 号，用 ::after 单独一层，不动圆点本体 */
+  .plane-dot.is-critical::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 30px;
+    height: 30px;
+    z-index: -1;
+    translate: -50% -50%;
+    background:
+      linear-gradient(to right, transparent 0 46%, var(--plane-dot-color) 46% 54%, transparent 54%) center / 100% 1px
+        no-repeat,
+      linear-gradient(to bottom, transparent 0 46%, var(--plane-dot-color) 46% 54%, transparent 54%) center / 1px 100%
+        no-repeat;
+    opacity: 0.34;
+    pointer-events: none;
+  }
+
+  /* 过期：一圈淡红底光，和十字光区分开（红 = 已经晚了） */
+  .plane-dot.is-overdue::after {
+    content: "";
+    position: absolute;
+    inset: -9px;
+    z-index: -1;
+    border-radius: 999px;
+    background-color: color-mix(in srgb, #ef4444 30%, transparent);
+    box-shadow: 0 0 0 1px color-mix(in srgb, #ef4444 45%, transparent);
+    opacity: 0.55;
+    pointer-events: none;
+  }
+
   /* 鏍囩锛氱櫧搴曘€?px 鎻忚竟銆乺adius 8銆?1.5px锛涘搴︾敱 JS 鏄惧紡缁欏嚭 */
   .plane-label {
     position: absolute;
@@ -619,5 +696,19 @@
   to {
     opacity: 1;
     transform: translateY(0) scale(1);
+  }
+}
+/* 系统开了「减少动效」就完全停掉紧迫度动效：闪烁对前庭敏感人群很不友好，
+   而且这个信息在卡片上已有文字兜底（截止日期 + 紧急度数值）。 */
+@media (prefers-reduced-motion: reduce) {
+  .plane-dot.is-soon,
+  .plane-dot.is-critical,
+  .plane-dot.is-overdue {
+    animation: none !important;
+  }
+
+  .plane-dot.is-critical::after,
+  .plane-dot.is-overdue::after {
+    opacity: 0.5;
   }
 }

@@ -86,19 +86,28 @@ export function allFireTimes(task: Pick<ReminderTask, "startAt" | "dueAt" | "rem
 }
 
 /**
- * 生成未来 7 天内的提醒时间点。
+ * 生成要落库的提醒时间点：未来 7 天，**外加刚刚错过的 24 小时**。
+ *
+ * 为什么要把窗口向前开一段：物化只在 tick 里跑，而 tick 依赖服务在跑。
+ * 原来只取 `fireAt >= now`，于是「服务器停机期间到点的提醒」永远不会生成行，
+ * 恢复后也补不回来——用户看到的就是「过期了却一个提醒都没有」。
+ *
+ * 向前补的边界和投递侧一致（`REMINDER_MAX_LATENESS_MS`）：超过 24 小时的迟到
+ * 只剩噪音，仍由投递阶段标成 expired，不进通知。
  *
  * - 偏移单位是分钟，且 schema 保证 ≥ 0（不允许「提前 -5 分钟」）；
  * - 结果去重并升序（两个 offset 撞到同一时刻只提醒一次）；
- * - `fireAt >= now`：等于 now 的也要收，否则「现在就到期」的任务永远排不上。
+ * - `fireAt >= now` 的边界包含等于 now，否则「现在就到期」的任务永远排不上。
  */
 export function computeFireTimes(
   task: Pick<ReminderTask, "startAt" | "dueAt" | "remindOffsets">,
   now: number,
   horizonMs: number = REMINDER_HORIZON_MS,
+  graceMs: number = REMINDER_MAX_LATENESS_MS,
 ): number[] {
   const limit = now + horizonMs;
-  return allFireTimes(task).filter((fireAt) => fireAt >= now && fireAt <= limit);
+  const from = now - graceMs;
+  return allFireTimes(task).filter((fireAt) => fireAt >= from && fireAt <= limit);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -240,13 +249,27 @@ export function formatInTimezone(timestamp: number, timezone: string): string {
   }
 }
 
-function buildPayload(task: ReminderTask, row: DueReminderRow, timezone: string): ReminderPayload {
+function buildPayload(task: ReminderTask, row: DueReminderRow, timezone: string, now: number): ReminderPayload {
   const base = reminderBaseTime(task) ?? row.fire_at;
   const offsetMin = Math.max(0, Math.round((base - row.fire_at) / 60_000));
   const isDue = task.startAt === null;
   const when = formatInTimezone(base, timezone);
 
-  const lead = offsetMin > 0 ? `还有 ${formatDuration(offsetMin)}` : isDue ? "现在到期" : "现在开始";
+  /*
+   * 迟到的提醒要说清楚「你错过了」。
+   *
+   * 物化窗口现在会向前补 24 小时（见 computeFireTimes），这些行投递时
+   * fire_at 已经过去，再写「还有 12 小时」就是假话；改成「已过 X」。
+   */
+  const lateMin = Math.max(0, Math.round((now - row.fire_at) / 60_000));
+  const lead =
+    lateMin >= 1
+      ? `已过 ${formatDuration(lateMin)}`
+      : offsetMin > 0
+        ? `还有 ${formatDuration(offsetMin)}`
+        : isDue
+          ? "现在到期"
+          : "现在开始";
   const title = `${lead}：${task.title}`;
   const detail = [`${when} ${isDue ? "截止" : "开始"}`];
   if (task.location) detail.push(task.location);
@@ -507,7 +530,7 @@ async function processReminder(
     return;
   }
 
-  const payload = buildPayload(task, row, context.timezone);
+  const payload = buildPayload(task, row, context.timezone, now);
   let result: Awaited<ReturnType<typeof notifier.send>>;
   try {
     result = await notifier.send(payload, { ...context, userId: row.user_id, now, config });

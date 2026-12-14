@@ -4,6 +4,7 @@ import {
   changeStatement,
   getEntityRow,
   insertEntityStatement,
+  nextTaskSeq,
   opLogStatement,
   updateEntityStatement,
   validateEntity,
@@ -104,6 +105,22 @@ async function applyUpsert(ctx: ApplyOpsContext, op: SyncOp, row: EntityRow | nu
     return { opId: op.opId, status: "error", error: `validation_error: ${validation.path}` };
   }
   const payload = validation.payload;
+
+  /*
+   * 任务编号由服务端分配：客户端推上来的 seq 一律不认（两台设备同时新建会撞号）。
+   *
+   * 两件事：
+   *  - 更新已有任务：把原来的 seq 塞回去，防止老客户端 payload 里没有这个字段时被写成 0；
+   *  - 新建任务且 seq 还是 0：分配下一个号。
+   */
+  if (op.entity === "task") {
+    const existingSeq = row ? Number((JSON.parse(row.payload) as EntityPayload).seq ?? 0) : 0;
+    if (existingSeq > 0) {
+      payload.seq = existingSeq;
+    } else {
+      payload.seq = await nextTaskSeq(ctx.db, ctx.userId);
+    }
+  }
 
   const results = await ctx.db.batch([
     row

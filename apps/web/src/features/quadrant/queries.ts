@@ -1,5 +1,5 @@
 import { useLiveQuery } from "dexie-react-hooks";
-import type { Goal, Task } from "@detter/shared";
+import type { Course, Goal, Task } from "@detter/shared";
 import { db } from "@/db";
 
 /**
@@ -53,6 +53,20 @@ export function useBoardGoals(): Goal[] {
 export function useAllGoals(): Goal[] {
   const data = useLiveQuery(async () => {
     const rows = await db.goals.toArray();
+    return rows.filter((row) => !row.deletedAt);
+  }, []);
+  return data ?? [];
+}
+
+/**
+ * 所有未删除的课程。
+ *
+ * 四象限与右栏都要用它做两件事：解析 `course:<id>` 绑定、取课程主色。
+ * 放一个 hook 而不是让两边各查一次：课程改色后两边必须同时变。
+ */
+export function useAllCourses(): Course[] {
+  const data = useLiveQuery(async () => {
+    const rows = await db.courses.toArray();
     return rows.filter((row) => !row.deletedAt);
   }, []);
   return data ?? [];

@@ -495,6 +495,11 @@ export async function createEntity(
     deviceId: input.deviceId,
   });
 
+  // 任务的 T-N 编号由服务端分配；客户端带来的 seq 一律不认（防撞号）
+  if (entity === "task") {
+    payload.seq = await nextTaskSeq(db, userId);
+  }
+
   try {
     await db.batch([
       insertEntityStatement(entity, userId, payload),
@@ -581,4 +586,19 @@ export async function softDeleteEntity(
   ]);
 
   return payload;
+}
+
+/**
+ * 给任务分配人类可读编号（T-1、T-2 …）。
+ *
+ * 只增不减：删除不回收，避免「T-7」在不同时间指向不同东西。
+ * 每个用户一条独立序列。并发安全的兜底是 (user_id, seq) 上的唯一索引——
+ * 撞了会抛 UNIQUE，单用户场景下概率可忽略，先不做重试。
+ */
+export async function nextTaskSeq(db: Db, userId: string): Promise<number> {
+  const row = await db.first<{ next: number }>(
+    "SELECT COALESCE(MAX(seq), 0) + 1 AS next FROM tasks WHERE user_id = ?",
+    [userId],
+  );
+  return Number(row?.next ?? 1);
 }

@@ -39,7 +39,7 @@ function renderCard(task: Task, overrides: Record<string, unknown> = {}) {
     onLinkGoal: vi.fn(),
   };
   const view = render(
-    <WorkItemCard task={task} goal={null} {...handlers} {...overrides} />,
+    <WorkItemCard task={task} goal={null} course={null} {...handlers} {...overrides} />,
   );
   return { ...view, ...handlers };
 }

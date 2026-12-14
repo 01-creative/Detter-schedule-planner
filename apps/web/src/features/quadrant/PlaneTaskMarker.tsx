@@ -4,11 +4,13 @@ import type {
   PointerEvent as ReactPointerEvent,
 } from "react";
 import { ArrowUpRight } from "lucide-react";
-import type { Goal, Quadrant, Task } from "@detter/shared";
+import type { Course, Goal, Quadrant, Task } from "@detter/shared";
 import { QUADRANT_META } from "@detter/shared";
 import { cn } from "@detter/ui";
 import { formatWhen } from "@/lib/format";
 import { resolveTaskColor } from "@/lib/task-color";
+import { taskNumber } from "@/lib/task-label";
+import { urgencyOf } from "./urgency";
 import type { PlaneLabelLayout } from "./types";
 import type { PlanePoint } from "./geometry";
 
@@ -22,6 +24,7 @@ import type { PlanePoint } from "./geometry";
 export interface PlaneTaskMarkerProps {
   task: Task;
   goal: Goal | null;
+  course: Course | null;
   point: PlanePoint;
   quadrant: Quadrant;
   selected: boolean;
@@ -41,8 +44,8 @@ export interface PlaneTaskMarkerProps {
  * 圆点颜色：任务自己的 color 优先，其次所属目标，最后默认灰。
  * 顺序写在 `@/lib/task-color` 里，右栏卡片用的是同一个函数。
  */
-function markerColor(task: Task, goal: Goal | null): string {
-  return resolveTaskColor(task, goal);
+function markerColor(task: Task, goal: Goal | null, course: Course | null): string {
+  return resolveTaskColor(task, goal, course);
 }
 
 function taskMeta(task: Task, goal: Goal | null): string {
@@ -57,6 +60,7 @@ function taskMeta(task: Task, goal: Goal | null): string {
 export function PlaneTaskMarker({
   task,
   goal,
+  course,
   point,
   quadrant,
   selected,
@@ -73,7 +77,9 @@ export function PlaneTaskMarker({
 }: PlaneTaskMarkerProps) {
   const done = task.status === "done";
   const dropped = task.status === "dropped";
-  const color = markerColor(task, goal);
+  const color = markerColor(task, goal, course);
+  /* 圆点动效只表达「快到期了」，不改变点的大小基准与位置 */
+  const pulse = urgencyOf(task, Date.now());
   const importance = 1 - point.y;
   const meta = taskMeta(task, goal);
   const labelCls = cn(
@@ -126,7 +132,7 @@ export function PlaneTaskMarker({
         data-quadrant={quadrant}
         data-x={point.x.toFixed(3)}
         data-y={point.y.toFixed(3)}
-        aria-label={`${task.title}${done ? "，已完成" : ""}，Q${quadrant} ${QUADRANT_META[quadrant].name}，紧急度 ${point.x.toFixed(2)}，重要度 ${importance.toFixed(2)}`}
+        aria-label={`${taskNumber(task)} ${task.title}${done ? "，已完成" : ""}，Q${quadrant} ${QUADRANT_META[quadrant].name}，紧急度 ${point.x.toFixed(2)}，重要度 ${importance.toFixed(2)}`}
         aria-pressed={done}
         className={cn(
           "plane-dot-button",
@@ -144,7 +150,12 @@ export function PlaneTaskMarker({
       >
         <span
           aria-hidden="true"
-          className={cn("plane-dot", done && "is-done", dropped && "is-dropped")}
+          data-urgency={pulse.level}
+          className={cn("plane-dot", done && "is-done", dropped && "is-dropped", pulse.level !== "calm" && `is-${pulse.level}`)}
+          style={{
+            ["--dot-period" as string]: `${pulse.periodMs}ms`,
+            ["--dot-scale" as string]: String(pulse.scale),
+          }}
         />
       </button>
 

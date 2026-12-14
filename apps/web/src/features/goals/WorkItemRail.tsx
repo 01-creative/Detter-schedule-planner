@@ -4,7 +4,8 @@ import type { Goal, Task } from "@detter/shared";
 import { Button, Dialog, Input, cn, useToast } from "@detter/ui";
 import { ConfirmDialog } from "@/components/common/ConfirmDialog";
 import { useUIStore } from "@/stores/ui";
-import { useBoardGoals, useBoardTasks } from "@/features/quadrant/queries";
+import { courseIdFromTags } from "@/lib/task-color";
+import { useAllCourses, useBoardGoals, useBoardTasks } from "@/features/quadrant/queries";
 import {
   nextFreePlanePosition,
   resolveTaskPoint,
@@ -41,7 +42,13 @@ export interface WorkItemRailProps {
 export function WorkItemRail({ onCollapse, embedded = false, className }: WorkItemRailProps) {
   const { data: tasks, loading } = useBoardTasks();
   const goals = useBoardGoals();
+  const courses = useAllCourses();
   const { toast } = useToast();
+  const coursesById = useMemo(() => new Map(courses.map((c) => [c.id, c])), [courses]);
+  const courseOf = useCallback((task: Task) => {
+    const id = courseIdFromTags(task.tags);
+    return id ? (coursesById.get(id) ?? null) : null;
+  }, [coursesById]);
 
   const setGoalPanelOpen = useUIStore((state) => state.setGoalPanelOpen);
   const setRailDrawerOpen = useUIStore((state) => state.setGoalRailDrawerOpen);
@@ -207,6 +214,7 @@ export function WorkItemRail({ onCollapse, embedded = false, className }: WorkIt
               key={task.id}
               task={task}
               goal={task.goalId ? (goalsById.get(task.goalId) ?? null) : null}
+    course={courseOf(task)}
               onOpen={openTaskDetail}
               onOpenCoordinates={openCoordinateDialog}
               onSetColor={changeColor}
