@@ -195,8 +195,8 @@ describe("课程 → Task 映射", () => {
     expect(draft.goalId).toBe("goal-1");
     expect(draft.tags).toContain("course:c-en");
     expect(draft.notes).toContain("30%");
-    // 只写日期时 dueAt 是 23:59，提前 12 小时才是有用的提醒
-    expect(draft.remindOffsets).toEqual([720]);
+    // 零偏移 = 自动分档（按创建→截止跨度取 3 天 / 24 小时 / 2 小时三档）
+    expect(draft.remindOffsets).toEqual([]);
   });
 
   it("考试类默认进 Q1（更紧急），作业类进 Q2", () => {

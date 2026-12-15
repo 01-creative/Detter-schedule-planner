@@ -169,6 +169,7 @@ describe("提醒时间点计算", () => {
     startAt: null,
     dueAt: null,
     remindOffsets: [0],
+    createdAt: null,
     title: "任务",
     quadrant: 2,
     notes: "",
@@ -676,5 +677,71 @@ describe("Web Push 加密正确性", () => {
     );
     expect(valid).toBe(true);
     expect(match![2]).toBe(vapid.publicKey);
+  });
+});
+
+describe("三档提醒：按创建→截止跨度裁档", () => {
+  it("跨度超过 168 小时：生成 3 天 / 24 小时 / 2 小时三档", async () => {
+    const due = BASE + 200 * HOUR;
+    const task = await createTask({ title: "长期作业", dueAt: due });
+    expect(task.remindOffsets).toEqual([]);
+
+    // 7 天视野：任务建得远时，先只落 3 天档，后面两档随时间临近再落
+    await runReminderTick(server.db, BASE);
+    expect((await remindersFor(task.id)).map((row) => row.fire_at)).toEqual([due - 72 * HOUR]);
+
+    await runReminderTick(server.db, BASE + 30 * HOUR);
+    const rows = await remindersFor(task.id);
+    expect(rows.map((row) => row.fire_at)).toEqual([due - 72 * HOUR, due - 24 * HOUR, due - 2 * HOUR]);
+    expect(rows.every((row) => row.status === "pending")).toBe(true);
+  });
+
+  it("跨度大于 32 小时但不超过 168 小时：生成后两档", async () => {
+    const due = BASE + 100 * HOUR;
+    const task = await createTask({ title: "中期任务", dueAt: due });
+
+    await runReminderTick(server.db, BASE);
+    const rows = await remindersFor(task.id);
+    expect(rows.map((row) => row.fire_at)).toEqual([due - 24 * HOUR, due - 2 * HOUR]);
+  });
+
+  it("跨度不超过 32 小时：只留最后一档", async () => {
+    const due = BASE + 20 * HOUR;
+    const task = await createTask({ title: "临近任务", dueAt: due });
+
+    await runReminderTick(server.db, BASE);
+    const rows = await remindersFor(task.id);
+    expect(rows.map((row) => row.fire_at)).toEqual([due - 2 * HOUR]);
+  });
+
+  it("不到 2 小时就截止：提醒点钳到创建时刻（不能因为早过了就永远不响）", async () => {
+    const due = BASE + HOUR;
+    const task = await createTask({ title: "马上到期", dueAt: due });
+
+    await runReminderTick(server.db, BASE);
+    const rows = await remindersFor(task.id);
+    expect(rows.map((row) => row.fire_at)).toEqual([BASE]);
+  });
+});
+
+describe("三档提醒：后一档触发时撤销前一档的未读", () => {
+  it("用户一直没看：两档都触发后只剩 1 条未读，旧那条被标已读", async () => {
+    const due = BASE + 100 * HOUR;
+    const task = await createTask({ title: "会积压的任务", dueAt: due });
+
+    // 第一档：提前 24 小时
+    await runReminderTick(server.db, due - 24 * HOUR);
+    expect(await notifications()).toHaveLength(1);
+
+    // 第二档：提前 2 小时
+    await runReminderTick(server.db, due - 2 * HOUR);
+    const notes = await notifications();
+    expect(notes).toHaveLength(2);
+
+    const unread = await server.db.first<{ count: number }>(
+      "SELECT COUNT(*) AS count FROM notifications WHERE task_id = ? AND read_at IS NULL",
+      [task.id],
+    );
+    expect(Number(unread?.count)).toBe(1);
   });
 });

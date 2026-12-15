@@ -145,7 +145,7 @@ describe("任务编号 T-N", () => {
       },
     );
     expect(rpc.status).toBe(200);
-    const parsed = JSON.parse(rpc.body.data?.result?.content?.[0]?.text ?? "{}") as { title?: string };
+    const parsed = JSON.parse((rpc.body as unknown as { result?: { content?: Array<{ text?: string }> } }).result?.content?.[0]?.text ?? "{}") as { title?: string };
     expect(parsed.title).toBe("二号");
   });
 });

@@ -174,7 +174,7 @@ export const taskCreate = defineCommand({
     };
     if (input.remindOffsets !== undefined) data.remindOffsets = input.remindOffsets;
 
-    const offsets = input.remindOffsets ?? [0];
+    const offsets = input.remindOffsets ?? [];
     return {
       ops: [{ kind: "create", entity: "task", id, data }],
       effects: reminderEffect(id, offsets, reminderBaseAt(input)),

@@ -1,9 +1,10 @@
 import { formatDuration } from "@detter/shared";
+import { reminderTierOffsets } from "@detter/shared";
 import type { Db, DbStatement } from "../../db/types";
 import { uuidv7 } from "../../lib/ids";
 import { changeStatement, updateEntityStatement } from "../../repo/crud";
 import { runHomeworkDigest } from "../courses/digest";
-import { REMINDER_HORIZON_DAYS, REMINDER_MAX_ATTEMPTS, readReminderConfig, type ReadConfigOptions } from "./config";
+import { REMINDER_HORIZON_DAYS, REMINDER_MAX_ATTEMPTS, readReminderConfig, type ReadConfigOptions, } from "./config";
 import { getNotifier } from "./notifiers";
 import { parseVapidCredentials } from "./webpush/vapid";
 import type {
@@ -45,6 +46,8 @@ export interface ReminderTask {
   startAt: number | null;
   dueAt: number | null;
   remindOffsets: number[];
+  /** 任务创建时间；用于「按创建→截止的跨度裁档」，缺失时退回固定三档 */
+  createdAt: number | null;
   title: string;
   quadrant: number | null;
   notes: string;
@@ -73,14 +76,32 @@ export function reminderBaseTime(task: Pick<ReminderTask, "startAt" | "dueAt">):
  * 注意：过去的点也要保留在集合里。服务器停机 25 小时后，那条 pending 行
  * 仍然对应任务的原始时间，应该由投递阶段判为 expired，而不是在物化阶段被静默取消。
  */
-export function allFireTimes(task: Pick<ReminderTask, "startAt" | "dueAt" | "remindOffsets">): number[] {
+export function allFireTimes(
+  task: Pick<ReminderTask, "startAt" | "dueAt" | "remindOffsets" | "createdAt">,
+): number[] {
   const base = reminderBaseTime(task);
   if (base === null) return [];
 
+  /*
+   * remindOffsets 为空 = 「自动分档」：按创建→基准时间的跨度取三档/两档/一档。
+   * 显式给了偏移量就完全按用户的来（捕获、MCP、自定义任务用得到）。
+   */
+  const offsets =
+    task.remindOffsets.length > 0
+      ? task.remindOffsets
+      : reminderTierOffsets(task.createdAt ?? base, base);
+
   const fireTimes = new Set<number>();
-  for (const offset of task.remindOffsets) {
+  for (const offset of offsets) {
     if (!Number.isFinite(offset) || offset < 0) continue;
-    fireTimes.add(base - Math.trunc(offset) * 60_000);
+    const fireAt = base - Math.trunc(offset) * 60_000;
+    /*
+     * 提醒点早于任务创建时间时，钳到创建时刻：
+     * 例如到期前 1 小时才建的任务，2 小时档已经过去了——用户要的是
+     * 「保留最后一档」，所以建完立刻提醒一次，而不是永远不提醒。
+     */
+    const createdAt = task.createdAt ?? Number.NEGATIVE_INFINITY;
+    fireTimes.add(Math.max(fireAt, createdAt));
   }
   return [...fireTimes].sort((left, right) => left - right);
 }
@@ -100,7 +121,7 @@ export function allFireTimes(task: Pick<ReminderTask, "startAt" | "dueAt" | "rem
  * - `fireAt >= now` 的边界包含等于 now，否则「现在就到期」的任务永远排不上。
  */
 export function computeFireTimes(
-  task: Pick<ReminderTask, "startAt" | "dueAt" | "remindOffsets">,
+  task: Pick<ReminderTask, "startAt" | "dueAt" | "remindOffsets" | "createdAt">,
   now: number,
   horizonMs: number = REMINDER_HORIZON_MS,
   graceMs: number = REMINDER_MAX_LATENESS_MS,
@@ -220,6 +241,7 @@ function parseTaskRow(row: TaskRow): ReminderTask {
     startAt: asNullableInt(row.start_at),
     dueAt: asNullableInt(row.due_at),
     remindOffsets: parseOffsets(payload.remindOffsets),
+    createdAt: asNullableInt(payload.createdAt),
     title: typeof payload.title === "string" && payload.title.length > 0 ? payload.title : "未命名任务",
     quadrant: asNullableInt(payload.quadrant),
     notes: typeof payload.notes === "string" ? payload.notes : "",

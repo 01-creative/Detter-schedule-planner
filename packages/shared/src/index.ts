@@ -11,6 +11,7 @@ export * from "./entities.ts";
 export * from "./ids.ts";
 export * from "./nlp.ts";
 export * from "./quadrant.ts";
+export * from "./reminder-tiers.ts";
 export * from "./sync.ts";
 export * from "./time.ts";
 export * from "./timetable.ts";

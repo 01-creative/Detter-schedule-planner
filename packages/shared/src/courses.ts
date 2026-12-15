@@ -522,7 +522,7 @@ export function assessmentTaskDraft(
     tags: ["课程", `course:${course.id}`, "考核", assessmentKindLabel(assessment.kind)],
     goalId: course.goalId ?? null,
     source: options.source ?? "manual",
-    remindOffsets: [COURSE_TASK_REMIND_MIN],
+    remindOffsets: [],
   };
 }
 
@@ -546,7 +546,7 @@ export function assignmentTaskDraft(
     tags: ["课程", `course:${course.id}`, "作业", `第${assignment.weekNo}周`],
     goalId: course.goalId ?? null,
     source: options.source ?? "manual",
-    remindOffsets: [COURSE_TASK_REMIND_MIN],
+    remindOffsets: [],
   };
 }
 

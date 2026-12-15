@@ -157,7 +157,7 @@ describe("服务端执行器：capture / course", () => {
     expect(effects).toHaveLength(1);
     expect(JSON.parse(effects[0]?.payload as string)).toMatchObject({
       kind: "reminder.schedule",
-      offsets: [720],
+      offsets: [],
     });
   });
 

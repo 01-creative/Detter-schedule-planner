@@ -46,6 +46,22 @@ export async function writeInappNotification(
       now,
     ],
   );
+
+  /*
+   * 一个任务只保留一条未读提示。
+   *
+   * 三档提醒是「3 天前 → 24 小时前 → 2 小时前」逐级逼近同一个截止时间。
+   * 如果用户一直没看，到了下一档再叠一条，红点会变成 3、5、10 ——
+   * 那不是在提醒，是在积压。所以新的一档落地时，把同一个任务更早的未读
+   * 直接标成已读（不是删掉，历史仍可在通知列表里翻到）。
+   */
+  if (input.taskId) {
+    await db.run(
+      `UPDATE notifications SET read_at = ?
+        WHERE user_id = ? AND task_id = ? AND read_at IS NULL AND reminder_id <> ?`,
+      [now, userId, input.taskId, input.reminderId],
+    );
+  }
 }
 
 export const inappNotifier: Notifier = {

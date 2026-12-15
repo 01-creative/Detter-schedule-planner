@@ -169,8 +169,13 @@ export const TaskSchema = z.object({
   endAt: z.number().int().nullable().default(null),
   allDay: z.boolean().default(false),
   dueAt: z.number().int().nullable().default(null),
-  /** 提前多少分钟提醒（相对 startAt 或 dueAt） */
-  remindOffsets: z.array(z.number().int().min(0)).default([0]),
+  /**
+   * 提前多少分钟提醒（相对 startAt 或 dueAt）。
+   *
+   * 空数组 = 自动分档：按「创建时间→截止时间」的跨度自动取提前 2 小时 /
+   * 24 小时 / 3 天（见 reminder-tiers.ts）。显式给了就按用户给的来。
+   */
+  remindOffsets: z.array(z.number().int().min(0)).default([]),
   /** 已经触发过的提醒时间点，避免重复推送 */
   remindedAt: z.array(z.number().int()).default([]),
   location: z.string().default(""),

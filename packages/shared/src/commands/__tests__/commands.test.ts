@@ -475,7 +475,7 @@ describe("course.addAssessment", () => {
       kind: "reminder.schedule",
       taskId: "task-new",
       baseAt: dueAt,
-      offsets: [720],
+      offsets: [],
     });
   });
 

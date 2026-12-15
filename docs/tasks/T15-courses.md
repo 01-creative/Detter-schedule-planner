@@ -157,7 +157,7 @@ Assignment id, courseId, weekNo(1..60), title, dueAt(null), status('todo'|'done'
 ```
 
 生成的 Task（真实存储，可在日历/四象限/提醒里看到）：`title="[英语] 期末考试"`、`quadrant=1`、`dueAt=1798473599999`、
-`remindOffsets=[720]`（只写日期时 dueAt 是 23:59，提前 12 小时才是有用的提醒）、`tags=["课程","course:<id>","考核","考试"]`。
+`remindOffsets=[]`（空 = 自动分档：按创建→截止跨度取 3 天 / 24 小时 / 2 小时，见 `reminder-tiers.ts`）、`tags=["课程","course:<id>","考核","考试"]`。
 
 ---
 
@@ -256,7 +256,7 @@ tags          : 课程,course:01a2…,考核,考试
 | --- | --- |
 | 课表页保存文件 → 自动解析、添加日程 | `shared/timetable.ts` + `/courses → 导入课表`（预览→学期起点→导入）；每个时段一条 `FREQ=WEEKLY` Task，单双周 `INTERVAL=2`，不连续周次拆段 |
 | 记录每门课的考核计划并添加对应日程 | `Assessment` + 自动 Task（`taskId`），「一键生成日程」可补/更新；详情页考核项列表 |
-| 有提示、展示占分 | Task 进日历/四象限/提醒（默认提前 12h）；权重构成条与「已知 X% / 剩余 Y%」；MCP 返回权重合计 |
+| 有提示、展示占分 | Task 进日历/四象限/提醒（自动三档：3 天 / 24 小时 / 2 小时）；权重构成条与「已知 X% / 剩余 Y%」；MCP 返回权重合计 |
 | PPT 拍照 → AI 帮记（宽松容错） | `add_assessment` / `add_assignment`：课程名自动建课、日期 `2026-12-01`/ISO、权重 `30%`/30，鉴权+审计 |
 | 记录每周作业 | `Assignment`（weekNo）+ 详情页按周列表与快速添加；每条作业也是 Task |
 | 有一周没记 → 提醒有没有遗忘 | `weeklyHomework` + 首页横幅/去补记 + 每周固定时刻（默认周日 20:00）生成应用内汇总通知（幂等） |
