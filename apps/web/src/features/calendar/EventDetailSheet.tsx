@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { CalendarClock, MapPin, Repeat, Trash2 } from "lucide-react";
-import { Button, Input, Sheet, Switch, Textarea, cn } from "@detter/ui";
+import { Button, Input, Sheet, Switch, Textarea, TimeField, cn } from "@detter/ui";
 import { combineDateAndTime } from "./calendarMutations";
 import { durationLabel, monthDayLabel } from "./calendarMath";
 import { describeRRule, normalizeRRule } from "./recurrence";
@@ -17,8 +17,9 @@ import type { CalendarItem, EventDraft, EventSeed, RecurrenceScope } from "./cal
  *   改此后所有 → 父系列用 UNTIL 截断 + 从这一次起新开系列
  *   改整个系列 → 直接改父任务
  *
- * 时间输入刻意用原生 date/time 控件：桌面有日历弹层、移动端有系统滚轮，
- * 自己画一套只会更差。
+ * 日期保留原生 `<input type="date">`（桌面日历弹层好用）；
+ * 时刻改用 `TimeField`（小时/分钟两个下拉点选）：原生 `<input type="time">`
+ * 的小时/分钟列在桌面跟滚轮绑定，鼠标滚一下会跳很多，点不准。
  */
 
 const TIME_INPUT_CLASS =
@@ -242,8 +243,10 @@ export function EventDetailSheet({
                 aria-label="开始日期"
               />
             </label>
-            <label className="space-y-1">
-              <span className="block text-micro text-ink-300">{allDay ? "结束日期" : "开始时刻"}</span>
+            <div className="space-y-1">
+              <span className="block text-micro text-ink-300">
+                {allDay ? "结束日期" : "开始时刻"}
+              </span>
               {allDay ? (
                 <Input
                   type="date"
@@ -252,19 +255,17 @@ export function EventDetailSheet({
                   aria-label="结束日期"
                 />
               ) : (
-                <input
-                  type="time"
+                <TimeField
                   value={startTime}
-                  onChange={(event) => {
-                    setStartTime(event.target.value);
+                  onChange={(next) => {
+                    setStartTime(next);
                     // 结束日期跟着开始走，避免「开始改了结束还停在昨天」
                     if (endDate < startDate) setEndDate(startDate);
                   }}
-                  aria-label="开始时间"
-                  className={TIME_INPUT_CLASS}
+                  label="开始时间"
                 />
               )}
-            </label>
+            </div>
             {!allDay && (
               <>
                 <label className="space-y-1">
@@ -276,23 +277,20 @@ export function EventDetailSheet({
                     aria-label="结束日期"
                   />
                 </label>
-                <label className="space-y-1">
+                <div className="space-y-1">
                   <span className="block text-micro text-ink-300">结束时刻</span>
-                  <input
-                    type="time"
-                    value={endTime}
-                    onChange={(event) => setEndTime(event.target.value)}
-                    aria-label="结束时间"
-                    className={TIME_INPUT_CLASS}
-                  />
-                </label>
+                  <TimeField value={endTime} onChange={setEndTime} label="结束时间" />
+                </div>
               </>
             )}
           </div>
         </div>
 
         <div className="space-y-1.5">
-          <label htmlFor={`${fieldId}-location`} className="flex items-center gap-1 text-caption text-ink-700">
+          <label
+            htmlFor={`${fieldId}-location`}
+            className="flex items-center gap-1 text-caption text-ink-700"
+          >
             <MapPin className="size-3" aria-hidden="true" />
             地点
           </label>
@@ -319,7 +317,10 @@ export function EventDetailSheet({
         </div>
 
         <div className="space-y-1.5">
-          <label htmlFor={`${fieldId}-repeat`} className="flex items-center gap-1 text-caption text-ink-700">
+          <label
+            htmlFor={`${fieldId}-repeat`}
+            className="flex items-center gap-1 text-caption text-ink-700"
+          >
             <Repeat className="size-3" aria-hidden="true" />
             重复
           </label>

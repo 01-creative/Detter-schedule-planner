@@ -7,7 +7,7 @@ import {
   type PlanePoint,
   type Task,
 } from "@detter/shared";
-import { Button, Dialog } from "@detter/ui";
+import { Button, DateTimeField, Dialog } from "@detter/ui";
 import { fromDatetimeLocalValue, toDatetimeLocalValue } from "./datetime-input";
 import { formatAxisPosition, formatLocalMoment } from "./motion-view";
 
@@ -101,20 +101,19 @@ export function StopAtPointDialog({
           )}
         </div>
 
-        <label className="block">
+        <div className="block">
           <span className="mb-1 block text-micro text-ink-500">到达该点的时间</span>
-          <input
-            type="datetime-local"
+          <DateTimeField
             value={value}
-            aria-label="到达该点的时间"
+            label="到达该点的时间"
+            defaultTime="23:59"
             data-stop-time-input=""
-            onChange={(event) => {
-              setValue(event.target.value);
+            onChange={(next) => {
+              setValue(next);
               setError(null);
             }}
-            className="h-9 w-full rounded-md border border-border-strong bg-surface-solid px-2.5 text-body text-ink-900 focus:border-accent focus-visible:outline-2 focus-visible:outline-accent/40"
           />
-        </label>
+        </div>
 
         <p className="rounded-md bg-accent-soft/60 px-2.5 py-2 text-micro leading-4 text-ink-500">
           改时间会按新时间重算速度，仍停在你点的位置。

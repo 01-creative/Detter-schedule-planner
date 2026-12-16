@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 import type { Course, Goal, Quadrant, Task } from "@detter/shared";
 import { QUADRANT_META, QUADRANT_ORDER, clearMotion, releaseStop, shortId } from "@detter/shared";
-import { Badge, Button, Input, Sheet, Switch, Textarea, cn } from "@detter/ui";
+import { Badge, Button, DateTimeField, Input, Sheet, Switch, Textarea, cn } from "@detter/ui";
 import { formatDateLabel, formatRelative } from "@/lib/format";
 import { TagField } from "./TagField";
 import { taskNumber } from "@/lib/task-label";
@@ -47,6 +47,8 @@ export interface TaskDetailPanelProps {
 const FIELD =
   "h-9 w-full rounded-md border border-border-strong bg-surface-solid px-2.5 text-body text-ink-900 placeholder:text-ink-300 focus:border-accent focus-visible:outline-2 focus-visible:outline-accent/40";
 
+type TimeKey = "startAt" | "endAt" | "dueAt";
+
 export function TaskDetailPanel({
   task,
   goals,
@@ -63,6 +65,15 @@ export function TaskDetailPanel({
   const [title, setTitle] = useState("");
   const [notes, setNotes] = useState("");
   const [checkText, setCheckText] = useState("");
+  /**
+   * 时间字段的本地乐观值。
+   *
+   * 任务详情是「改了就算数」：onPatch 交给父级异步落库，再经 live query 回填；
+   * 若三个时刻完全受控于 task prop，连点小时→分钟时下拉会短暂弹回旧值，
+   * 第二次点选还可能读到旧的小时。这里先把用户刚选的时刻记在本地，
+   * 父级回填后再与 prop 对齐（切换任务时清空）。
+   */
+  const [timeDraft, setTimeDraft] = useState<Partial<Record<TimeKey, number | null>>>({});
   const taskRef = useRef<Task | null>(task);
   taskRef.current = task;
 
@@ -71,6 +82,7 @@ export function TaskDetailPanel({
     setTitle(task.title);
     setNotes(task.notes);
     setCheckText("");
+    setTimeDraft({});
     // 只在切换任务时重置草稿；任务本身被保存后不要覆盖用户正在输的内容
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [task?.id]);
@@ -115,6 +127,12 @@ export function TaskDetailPanel({
   };
 
   if (!task) return null;
+  const timeValue = (key: TimeKey) =>
+    toDatetimeLocalValue(key in timeDraft ? (timeDraft[key] ?? null) : task[key]);
+  const patchTime = (key: TimeKey, next: number | null) => {
+    setTimeDraft((previous) => ({ ...previous, [key]: next }));
+    patch({ [key]: next });
+  };
   const done = task.status === "done";
   const activeGoals = goals.filter((goal) => goal.status === "active");
   const currentQuadrant = effectiveQuadrant ?? task.quadrant;
@@ -189,31 +207,28 @@ export function TaskDetailPanel({
             />
           </div>
           <div className="mt-2 grid grid-cols-1 gap-2">
-            <Field label="开始">
-              <input
-                type="datetime-local"
-                value={toDatetimeLocalValue(task.startAt)}
-                aria-label="开始时间"
-                onChange={(event) => patch({ startAt: fromDatetimeLocalValue(event.target.value) })}
-                className={FIELD}
+            <Field label="开始" group>
+              <DateTimeField
+                value={timeValue("startAt")}
+                label="开始时间"
+                defaultTime="09:00"
+                onChange={(next) => patchTime("startAt", fromDatetimeLocalValue(next))}
               />
             </Field>
-            <Field label="结束">
-              <input
-                type="datetime-local"
-                value={toDatetimeLocalValue(task.endAt)}
-                aria-label="结束时间"
-                onChange={(event) => patch({ endAt: fromDatetimeLocalValue(event.target.value) })}
-                className={FIELD}
+            <Field label="结束" group>
+              <DateTimeField
+                value={timeValue("endAt")}
+                label="结束时间"
+                defaultTime="10:00"
+                onChange={(next) => patchTime("endAt", fromDatetimeLocalValue(next))}
               />
             </Field>
-            <Field label="截止">
-              <input
-                type="datetime-local"
-                value={toDatetimeLocalValue(task.dueAt)}
-                aria-label="截止时间"
-                onChange={(event) => patch({ dueAt: fromDatetimeLocalValue(event.target.value) })}
-                className={FIELD}
+            <Field label="截止" group>
+              <DateTimeField
+                value={timeValue("dueAt")}
+                label="截止时间"
+                defaultTime="23:59"
+                onChange={(next) => patchTime("dueAt", fromDatetimeLocalValue(next))}
               />
             </Field>
           </div>
@@ -481,12 +496,22 @@ function SectionTitle({ icon, children }: { icon?: ReactNode; children: ReactNod
   );
 }
 
-function Field({ label, children }: { label: string; children: ReactNode }) {
+function Field({
+  label,
+  children,
+  group = false,
+}: {
+  label: string;
+  children: ReactNode;
+  /** 子节点是多个控件（日期 + 时刻 + 清除）时用 div 包，避免 label 同时关联多个表单控件 */
+  group?: boolean;
+}) {
+  const Wrapper = group ? "div" : "label";
   return (
-    <label className="block">
+    <Wrapper className="block">
       <span className="mb-1 block text-micro text-ink-500">{label}</span>
       {children}
-    </label>
+    </Wrapper>
   );
 }
 

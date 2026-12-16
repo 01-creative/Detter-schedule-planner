@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Dialog, Button, cn, useToast } from "@detter/ui";
+import { Button, DateTimeField, Dialog, cn, useToast } from "@detter/ui";
 import type { Goal, InboxItem, Quadrant, Task } from "@detter/shared";
 import { draftOf, triageItem } from "./actions";
 
@@ -136,17 +136,17 @@ export function TriageDialog({
           />
         </label>
 
-        <div className="grid grid-cols-2 gap-3">
-          <label className="block">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="block min-w-0">
             <span className="text-micro text-ink-500">时间</span>
-            <input
-              type="datetime-local"
+            <DateTimeField
               value={startAt}
-              onChange={(event) => setStartAt(event.target.value)}
-              aria-label="任务时间"
-              className="mt-1 h-9 w-full rounded-md border border-border bg-surface-solid px-2 text-caption text-ink-900"
+              label="任务时间"
+              defaultTime="09:00"
+              onChange={setStartAt}
+              className="mt-1"
             />
-          </label>
+          </div>
           <label className="block">
             <span className="text-micro text-ink-500">预计时长</span>
             <select

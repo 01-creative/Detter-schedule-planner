@@ -5,6 +5,7 @@ import type { CourseCardModel } from "./coursesModel";
 import { courseSubtitle, weightStatusLabel } from "./coursesModel";
 import { WeightBar } from "./WeightBar";
 import { dayKey } from "@detter/shared";
+import { prefetchRoute } from "@/app/route-loaders";
 
 /**
  * 课程卡：一门课一张卡，信息密度按「一眼能回答三个问题」来定：
@@ -22,6 +23,9 @@ export function CourseCard({ card }: { card: CourseCardModel }) {
   return (
     <Link
       to={`/courses/${course.id}`}
+      onMouseEnter={() => prefetchRoute(`/courses/${course.id}`)}
+      onFocus={() => prefetchRoute(`/courses/${course.id}`)}
+      onTouchStart={() => prefetchRoute(`/courses/${course.id}`)}
       className="group block rounded-lg focus-visible:outline-none"
       aria-label={`打开课程 ${course.name}`}
     >

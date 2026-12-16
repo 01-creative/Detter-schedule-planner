@@ -7,6 +7,7 @@ import { createApp } from "./app";
 import { runMigrations } from "./db/migrate";
 import { createNodeDb } from "./db/node";
 import { readNodeConfig, readNodePushDeps } from "./env";
+import { cacheControlForPath } from "./lib/cache-control";
 import { runReminderTick } from "./services/reminders/schedule";
 
 /**
@@ -124,6 +125,20 @@ if (webDist) {
     await next();
   });
 
+  /*
+   * 缓存头按资源类型分开（原因见 lib/cache-control.ts）：
+   * 带哈希的 /assets 永久缓存，HTML/SW/预缓存清单每次回源校验。
+   * serveStatic 自己会写 max-age=14400，所以在 next() 前后各写一次，确保覆盖它的默认值。
+   */
+  app.use("*", async (c, next) => {
+    const cacheControl = cacheControlForPath(c.req.path);
+    if (cacheControl) c.header("cache-control", cacheControl);
+    await next();
+    if (cacheControl && c.res?.headers) {
+      c.res.headers.set("cache-control", cacheControl);
+    }
+  });
+
   // 静态资源排在 API 路由之后注册：命中的 API 请求先被路由处理，不会走到这里
   app.use("*", serveStatic({ root: webDist }));
   app.get("*", (c) => {
@@ -157,14 +172,10 @@ const server = serve({ fetch: app.fetch, port, hostname }, (info) => {
     );
   }
   if (!config.secureCookies) {
-    console.warn(
-      "[detter-api] Cookie 未启用 Secure/__Host- 前缀：仅适合本机 http 调试。",
-    );
+    console.warn("[detter-api] Cookie 未启用 Secure/__Host- 前缀：仅适合本机 http 调试。");
   }
   if (config.setupToken && config.setupToken.length < 16) {
-    console.warn(
-      "[detter-api] ⚠ SETUP_TOKEN 少于 16 字符，初始化口令太弱；建议 32 位随机串。",
-    );
+    console.warn("[detter-api] ⚠ SETUP_TOKEN 少于 16 字符，初始化口令太弱；建议 32 位随机串。");
   }
 });
 

@@ -27,8 +27,18 @@ function clampPercent(value: number): number {
 }
 
 export function CoordinateDialog({ task, onClose, onPreview, onConfirm }: CoordinateDialogProps) {
-  const [urgency, setUrgency] = useState(50);
-  const [importance, setImportance] = useState(50);
+  /*
+   * 初值同步算好，别等 useEffect：运动点打开对话框时如果先渲染默认的 50/50、
+   * 下一帧才跳到当前位置，用户会看到一下「闪到中间」，自动化/快速点击也可能读到旧值。
+   * 现在首帧就是此刻的位置；effect 仍负责打开期间 task 变化（撤销、同步）时重算。
+   */
+  const initialPoint = task
+    ? hasMotion(task)
+      ? effectivePosition(task, Date.now())
+      : { x: task.posX, y: task.posY }
+    : { x: 0.5, y: 0.5 };
+  const [urgency, setUrgency] = useState(() => clampPercent(initialPoint.x * 100));
+  const [importance, setImportance] = useState(() => clampPercent((1 - initialPoint.y) * 100));
 
   useEffect(() => {
     if (!task) return;

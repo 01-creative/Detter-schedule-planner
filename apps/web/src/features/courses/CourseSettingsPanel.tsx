@@ -5,7 +5,7 @@ import {
   type PeriodTime,
   type ReminderWeekday,
 } from "@detter/shared";
-import { Button, Input, Switch, cn } from "@detter/ui";
+import { Button, Input, Switch, TimeField, cn } from "@detter/ui";
 
 /**
  * 课程设置面板（/courses 的弹窗与设置页共用同一个组件）。
@@ -66,7 +66,9 @@ export function CourseSettingsPanel({
       setError("学期起点用 2026-09-07 这种格式");
       return;
     }
-    if (times.some((item) => !/^\d{2}:\d{2}$/.test(item.start) || !/^\d{2}:\d{2}$/.test(item.end))) {
+    if (
+      times.some((item) => !/^\d{2}:\d{2}$/.test(item.start) || !/^\d{2}:\d{2}$/.test(item.end))
+    ) {
       setError("节次时间用 08:00 这种 24 小时格式");
       return;
     }
@@ -112,22 +114,22 @@ export function CourseSettingsPanel({
         </div>
         <div className="mt-1.5 space-y-1">
           {times.map((item, index) => (
-            <div key={index} className="flex items-center gap-2">
+            <div key={index} className="flex flex-wrap items-center gap-2">
               <span className="w-12 shrink-0 text-micro text-ink-500">第 {index + 1} 节</span>
-              <Input
-                type="time"
+              <TimeField
                 value={item.start}
-                onChange={(event) => patchTime(index, "start", event.target.value)}
-                className="tabular h-8 max-w-[110px]"
-                aria-label={`第 ${index + 1} 节开始时间`}
+                onChange={(next) => patchTime(index, "start", next)}
+                label={`第 ${index + 1} 节开始时间`}
+                size="sm"
+                className="w-[140px] max-w-full"
               />
               <span className="text-micro text-ink-300">~</span>
-              <Input
-                type="time"
+              <TimeField
                 value={item.end}
-                onChange={(event) => patchTime(index, "end", event.target.value)}
-                className="tabular h-8 max-w-[110px]"
-                aria-label={`第 ${index + 1} 节结束时间`}
+                onChange={(next) => patchTime(index, "end", next)}
+                label={`第 ${index + 1} 节结束时间`}
+                size="sm"
+                className="w-[140px] max-w-full"
               />
             </div>
           ))}
@@ -144,7 +146,9 @@ export function CourseSettingsPanel({
           </div>
           <Switch
             checked={reminder.enabled}
-            onCheckedChange={(checked) => setReminder((current) => ({ ...current, enabled: checked }))}
+            onCheckedChange={(checked) =>
+              setReminder((current) => ({ ...current, enabled: checked }))
+            }
             label="每周作业遗漏提醒"
           />
         </div>
@@ -153,7 +157,10 @@ export function CourseSettingsPanel({
             className="h-8 rounded-md border border-border-strong bg-surface-solid px-2 text-caption text-ink-900"
             value={reminder.weekday}
             onChange={(event) =>
-              setReminder((current) => ({ ...current, weekday: Number(event.target.value) as ReminderWeekday }))
+              setReminder((current) => ({
+                ...current,
+                weekday: Number(event.target.value) as ReminderWeekday,
+              }))
             }
             aria-label="提醒的星期"
           >
@@ -163,12 +170,12 @@ export function CourseSettingsPanel({
               </option>
             ))}
           </select>
-          <Input
-            type="time"
+          <TimeField
             value={reminder.time}
-            onChange={(event) => setReminder((current) => ({ ...current, time: event.target.value }))}
-            className="tabular h-8 max-w-[110px]"
-            aria-label="提醒时间"
+            onChange={(next) => setReminder((current) => ({ ...current, time: next }))}
+            label="提醒时间"
+            size="sm"
+            className="w-[140px] max-w-full"
           />
           <span className="text-micro text-ink-300">默认周日 20:00（这一周的最后时机）</span>
         </div>

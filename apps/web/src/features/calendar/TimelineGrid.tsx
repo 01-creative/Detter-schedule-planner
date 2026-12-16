@@ -35,6 +35,14 @@ const TIME_AXIS_PX = 56;
 const INITIAL_SCROLL_HOUR = 6;
 /** 每 2 小时一个时间标签 */
 const LABEL_STEP_HOURS = 2;
+/**
+ * 全天行每天最多显示几条（超出显示 +N）。
+ *
+ * 用户反馈（2026-12-16）：原来只显示 2 条，考试周一天常有四五条截止/全天事项，
+ * 看不全还得点进日视图；顶部这条摘要值得多给几行。5 行仍能把表头控制在合理高度，
+ * 再多就会把时间网格挤得太矮。
+ */
+export const MAX_ALL_DAY_VISIBLE = 5;
 
 export interface TimelineGridProps {
   /** 各列对应的「日 0 点」，周一在前 */
@@ -182,7 +190,7 @@ export function TimelineGrid({
                   dayStart === today && "bg-accent-soft/30",
                 )}
               >
-                {allDay.slice(0, 2).map((item) => (
+                {allDay.slice(0, MAX_ALL_DAY_VISIBLE).map((item) => (
                   <button
                     key={item.key}
                     type="button"
@@ -207,8 +215,10 @@ export function TimelineGrid({
                     </span>
                   </button>
                 ))}
-                {allDay.length > 2 && (
-                  <span className="block px-1 text-micro text-ink-300">+{allDay.length - 2}</span>
+                {allDay.length > MAX_ALL_DAY_VISIBLE && (
+                  <span className="block px-1 text-micro text-ink-300">
+                    +{allDay.length - MAX_ALL_DAY_VISIBLE}
+                  </span>
                 )}
               </div>
             ))}

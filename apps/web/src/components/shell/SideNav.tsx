@@ -3,6 +3,7 @@ import { Command, Moon, Plus, Sun } from "lucide-react";
 import { cn } from "@detter/ui";
 import { useCaptureStore } from "@/stores/capture";
 import { useUIStore } from "@/stores/ui";
+import { prefetchRoute } from "@/app/route-loaders";
 import { NAV_ITEMS } from "./nav-items";
 
 /**
@@ -62,13 +63,21 @@ export function SideNav() {
         </span>
       </div>
 
-      <nav aria-label="模块" className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-3 py-2">
+      <nav
+        aria-label="模块"
+        className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-3 py-2"
+      >
         {NAV_ITEMS.map((item) => (
           <NavLink
             key={item.to}
             to={item.to}
             end={item.to === "/"}
             aria-label={item.label}
+            // 鼠标移到/键盘聚焦/手指按下就开始拉页面 chunk：点击时往往已在内存，
+            // 解决更新后首次切页要等 1~2 秒（页面 chunk 全换了新哈希、缓存未命中）。
+            onMouseEnter={() => prefetchRoute(item.to)}
+            onFocus={() => prefetchRoute(item.to)}
+            onTouchStart={() => prefetchRoute(item.to)}
             className={({ isActive }) =>
               cn(
                 "relative flex h-10 shrink-0 items-center gap-3 rounded-md px-3 transition-colors duration-[var(--dur-1)]",

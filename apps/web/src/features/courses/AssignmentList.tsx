@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Check, Plus, Trash2, Undo2 } from "lucide-react";
 import { dayKey, dayKeyToTs, type Assignment, type Course } from "@detter/shared";
-import { Badge, Button, Input, cn } from "@detter/ui";
+import { Badge, Button, Input, TimeField, cn } from "@detter/ui";
 import { assignmentStatusLabel, groupAssignmentsByWeek, weeksUpToCurrent } from "./coursesModel";
 
 /**
@@ -44,7 +44,8 @@ function timeOfDay(at: number): string {
 /** 把「日期 + 时刻」拼成本地时间戳；时刻缺省时按当天 23:59。 */
 function composeDue(date: string, time: string): number {
   const [h, m] = (time || DEFAULT_DUE_TIME).split(":").map(Number);
-  const minutes = (Number.isFinite(h) ? (h as number) : 23) * 60 + (Number.isFinite(m) ? (m as number) : 59);
+  const minutes =
+    (Number.isFinite(h) ? (h as number) : 23) * 60 + (Number.isFinite(m) ? (m as number) : 59);
   return dayKeyToTs(date, minutes * 60_000);
 }
 
@@ -74,7 +75,10 @@ export function AssignmentList({
     if (currentWeek !== null) setWeekNo(currentWeek);
   }, [currentWeek]);
 
-  const groups = useMemo(() => groupAssignmentsByWeek(assignments, currentWeek), [assignments, currentWeek]);
+  const groups = useMemo(
+    () => groupAssignmentsByWeek(assignments, currentWeek),
+    [assignments, currentWeek],
+  );
   const weekOptions = useMemo(() => {
     const max = Math.max(currentWeek ?? 1, ...assignments.map((item) => item.weekNo), 1);
     return Array.from({ length: Math.min(Math.max(max, 1), 60) }, (_, index) => index + 1);
@@ -158,16 +162,15 @@ export function AssignmentList({
               aria-label="作业截止日期"
             />
           </label>
-          <label className="min-w-0 sm:w-[110px]">
+          <div className="min-w-0 sm:w-[150px]">
             <span className="text-micro text-ink-500">截止时刻</span>
-            <Input
-              type="time"
+            <TimeField
               value={dueTime}
-              onChange={(event) => setDueTime(event.target.value)}
-              className="tabular mt-0.5"
-              aria-label="作业截止时刻"
+              onChange={setDueTime}
+              label="作业截止时刻"
+              className="mt-0.5"
             />
-          </label>
+          </div>
           <Button
             size="sm"
             variant="primary"
@@ -205,7 +208,9 @@ export function AssignmentList({
                         type="button"
                         aria-label={item.status === "done" ? "标记为待做" : "标记为已完成"}
                         aria-pressed={item.status === "done"}
-                        onClick={() => onStatusChange(item, item.status === "done" ? "todo" : "done")}
+                        onClick={() =>
+                          onStatusChange(item, item.status === "done" ? "todo" : "done")
+                        }
                         className={cn(
                           "flex size-5 shrink-0 items-center justify-center rounded-full border transition-colors duration-[var(--dur-1)]",
                           item.status === "done"
@@ -225,7 +230,9 @@ export function AssignmentList({
                       </span>
                       <button
                         type="button"
-                        onClick={() => (editingId === item.id ? setEditingId(null) : openEditor(item))}
+                        onClick={() =>
+                          editingId === item.id ? setEditingId(null) : openEditor(item)
+                        }
                         aria-label={`修改「${item.title}」的截止时间`}
                         className={cn(
                           "tabular shrink-0 rounded px-1.5 py-1 text-micro transition-colors duration-[var(--dur-1)] hover:bg-surface-sunken",
@@ -276,12 +283,11 @@ export function AssignmentList({
                           className="tabular w-[140px]"
                           aria-label="新截止日期"
                         />
-                        <Input
-                          type="time"
+                        <TimeField
                           value={editTime}
-                          onChange={(event) => setEditTime(event.target.value)}
-                          className="tabular w-[110px]"
-                          aria-label="新截止时刻"
+                          onChange={setEditTime}
+                          label="新截止时刻"
+                          className="w-[150px] shrink-0"
                         />
                         <Button
                           size="sm"

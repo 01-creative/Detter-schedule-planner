@@ -3,6 +3,7 @@ import { Ellipsis, Monitor, Moon, Plus, Sun } from "lucide-react";
 import { Sheet, cn } from "@detter/ui";
 import { useCaptureStore } from "@/stores/capture";
 import { useUIStore, type ThemeMode } from "@/stores/ui";
+import { prefetchRoute } from "@/app/route-loaders";
 import { MOBILE_MORE_ITEMS, MOBILE_TABS } from "./nav-items";
 
 /**
@@ -47,6 +48,8 @@ export function MobileTabBar() {
               to={item.to}
               end={item.to === "/"}
               aria-label={item.label}
+              onTouchStart={() => prefetchRoute(item.to)}
+              onFocus={() => prefetchRoute(item.to)}
               className={({ isActive }) =>
                 cn(
                   "flex flex-1 flex-col items-center justify-center gap-1 text-micro transition-colors duration-[var(--dur-1)]",
@@ -106,6 +109,8 @@ export function MobileTabBar() {
                 key={item.to}
                 type="button"
                 aria-current={active ? "page" : undefined}
+                onPointerEnter={() => prefetchRoute(item.to)}
+                onTouchStart={() => prefetchRoute(item.to)}
                 onClick={() => {
                   setMobileMoreOpen(false);
                   navigate(item.to);

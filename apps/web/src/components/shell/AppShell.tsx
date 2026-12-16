@@ -1,10 +1,11 @@
-import { Suspense } from "react";
+import { Suspense, useEffect } from "react";
 import { Outlet, useLocation } from "react-router-dom";
 import { motion, useReducedMotion } from "motion/react";
 import { Plus } from "lucide-react";
 import { AppErrorBoundary } from "@/components/common/ErrorBoundary";
 import { LoadingState } from "@/components/common/LoadingState";
 import { AiChatPanel } from "@/features/ai/AiChatPanel";
+import { prefetchAllRoutes } from "@/app/route-loaders";
 import { useCaptureStore } from "@/stores/capture";
 import { MobileTabBar } from "./MobileTabBar";
 import { SideNav } from "./SideNav";
@@ -22,6 +23,53 @@ import { MobileHeader, TopBar } from "./TopBar";
  * 花哨的转场会在第 20 次打开时变成负担。
  */
 export function AppShell() {
+  /*
+   * 空闲预取其余页面 chunk。
+   *
+   * 更新后入口 chunk 换名会连带所有懒加载页面换名；不预取的话，第一次点每个侧栏入口
+   * 都要现场下载 4~5 个 chunk。等首屏渲染完、浏览器空闲后一次拉齐，之后切页基本瞬时。
+   * 只在桌面（有左侧栏、且用户反馈的场景）空闲预取，避免手机流量被一次性吃掉；
+   * 移动端仍有底部 tab 的 touchstart 预取。省流量/离线/弱网（saveData、2g、离线）时跳过。
+   */
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    if (navigator.onLine === false) return;
+    if (!window.matchMedia("(min-width: 768px)").matches) return;
+    const connection = (
+      navigator as Navigator & {
+        connection?: { saveData?: boolean; effectiveType?: string };
+      }
+    ).connection;
+    if (
+      connection?.saveData === true ||
+      connection?.effectiveType === "slow-2g" ||
+      connection?.effectiveType === "2g"
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+    const run = () => {
+      if (!cancelled) prefetchAllRoutes();
+    };
+    const idleWindow = window as Window & {
+      requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number;
+      cancelIdleCallback?: (handle: number) => void;
+    };
+    if (typeof idleWindow.requestIdleCallback === "function") {
+      const handle = idleWindow.requestIdleCallback(run, { timeout: 2500 });
+      return () => {
+        cancelled = true;
+        idleWindow.cancelIdleCallback?.(handle);
+      };
+    }
+    const timer = window.setTimeout(run, 1500);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, []);
+
   return (
     <div className="min-h-dvh">
       <a

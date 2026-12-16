@@ -877,17 +877,19 @@ export function QuadrantBoard() {
         onClose={() => setMenu(null)}
       />
 
-      <CoordinateDialog
-        task={coordTask}
-        onClose={() => {
-          setCoordId(null);
-          setPreview(null);
-        }}
-        onPreview={setPreview}
-        onConfirm={(task, posX, posY) => {
-          void handleCoordinateConfirm(task, posX, posY);
-        }}
-      />
+      {coordTask && (
+        <CoordinateDialog
+          task={coordTask}
+          onClose={() => {
+            setCoordId(null);
+            setPreview(null);
+          }}
+          onPreview={setPreview}
+          onConfirm={(task, posX, posY) => {
+            void handleCoordinateConfirm(task, posX, posY);
+          }}
+        />
+      )}
 
       {stopDialog && stopTask && (
         <StopAtPointDialog

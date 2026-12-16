@@ -8,12 +8,12 @@
 
 ## 1. 前置条件（已就绪，直接读，不要改）
 
-| 文件 | 说明 |
-| --- | --- |
-| `packages/shared/src/**` | 实体 schema、同步协议、NLP、四象限元数据 —— **唯一契约** |
-| `docs/architecture/04-DESIGN-SYSTEM.md` | 设计令牌、布局断点、动效规范（**必须严格遵守**） |
-| `docs/architecture/00-OVERVIEW.md` | 模块地图与路由表 |
-| `apps/api/migrations/0001_init.sql` | 服务端结构（了解字段即可） |
+| 文件                                    | 说明                                                     |
+| --------------------------------------- | -------------------------------------------------------- |
+| `packages/shared/src/**`                | 实体 schema、同步协议、NLP、四象限元数据 —— **唯一契约** |
+| `docs/architecture/04-DESIGN-SYSTEM.md` | 设计令牌、布局断点、动效规范（**必须严格遵守**）         |
+| `docs/architecture/00-OVERVIEW.md`      | 模块地图与路由表                                         |
+| `apps/api/migrations/0001_init.sql`     | 服务端结构（了解字段即可）                               |
 
 > **禁止修改** `packages/shared/**`、根配置、`apps/api/**`。
 > 允许且应当修改：`apps/web/**`、`packages/ui/**`。
@@ -152,11 +152,12 @@ db.version(1).stores({
   mindNodes: "id, mapId, parentId, updatedAt",
   settings: "id, key, updatedAt",
   outbox: "++seq, opId, entity, entityId, at",
-  meta: "key",          // deviceId / cursor / lastSyncAt
+  meta: "key", // deviceId / cursor / lastSyncAt
 });
 ```
 
 `repo.ts` 的每次写操作必须：
+
 1. 组装完整合法实体（用 `@detter/shared` 的 schema `.parse` 补齐默认值）
 2. `updatedAt = Date.now()`、`rev` 保持本地已知值、`deviceId = 当前设备`
 3. 同一事务里写实体 + 追加一条 outbox 记录
@@ -166,13 +167,14 @@ db.version(1).stores({
 
 ```ts
 // 伪代码，实现时拆成 client.ts / queue.ts
-async function push(): Promise<boolean>   // 取 outbox 前 200 条 → POST /sync/push → 处理 results
-async function pull(): Promise<void>      // GET /sync/pull?cursor → 逐条 upsert/删除 → 更新 cursor
-function start(): void                    // 定时 pull（15s，页面隐藏时暂停）+ visibilitychange 立即 pull
-function scheduleFlush(): void            // 800ms 防抖 push
+async function push(): Promise<boolean>; // 取 outbox 前 200 条 → POST /sync/push → 处理 results
+async function pull(): Promise<void>; // GET /sync/pull?cursor → 逐条 upsert/删除 → 更新 cursor
+function start(): void; // 定时 pull（15s，页面隐藏时暂停）+ visibilitychange 立即 pull
+function scheduleFlush(): void; // 800ms 防抖 push
 ```
 
 结果处理：
+
 - `applied` → 从 outbox 删除该 op，更新实体 rev
 - `duplicate` → 删除 op
 - `conflict` → 用 `localWins()` 判断：本地胜 → 用服务器 rev 作 baseRev 重新入队；服务器胜 → 覆盖本地实体并删除 op
@@ -183,6 +185,7 @@ function scheduleFlush(): void            // 800ms 防抖 push
 ### 4.6 快速记录入口（骨架）
 
 `Ctrl/Cmd+K` 打开捕获面板（`stores/capture.ts` 控制）。T05 会实现解析与分诊，本阶段只需：
+
 - 面板能打开/关闭、输入框聚焦、Esc 关闭
 - 回车 → 调用 `parseQuickCapture()`（来自 shared）→ 写入 `inbox` 表（`status: "pending"`）→ toast 提示「已记录」
 - 面板里显示解析预览的**极简版**（标题 + 时间 + 标签 chips）
@@ -209,6 +212,7 @@ node $pnpm --filter @detter/web test
 ```
 
 额外要求：
+
 1. `pnpm --filter @detter/web dev` 能起在 `http://127.0.0.1:5173`，截图或文字描述首屏。
 2. 断开网络（DevTools Offline）后仍能打开页面、能写一条收件箱、刷新后数据还在。
 3. 至少 3 个单测：Dexie 读写 + outbox 生成、`localWins` 冲突分支、捕获面板生成 inbox 记录。
@@ -239,3 +243,23 @@ node $pnpm --filter @detter/web test
 5. 遗留问题
 
 不要提交 git（总工统一提交）。
+
+---
+
+## 8. 2026-12-16 增补：切页速度与静态缓存
+
+### 8.1 为什么更新后首次切页会慢 1~2 秒
+
+- 路由页面是 `React.lazy` 懒加载；入口 chunk（`index-*.js`）一换哈希，所有懒加载 chunk 的文件名都会级联换名（实测 36 个产物里 32 个换名）。
+- 更新后浏览器/SW/CDN 缓存里都没有新名字，第一次点侧栏入口要现场下载 4~5 个 chunk；再加上 `React.lazy` 首次提交约 300ms，慢网下就是 1~2 秒。第二次点是热的（实测 20~30ms）。
+- 修复前/后（本地构建 + Chromium，限速 150ms / 6Mbps、冷缓存、无 SW）：第一次访问各页平均 **305ms → 29ms**；第二次均约 24ms。
+
+### 8.2 修复
+
+- `app/route-loaders.ts`：路由 loader 与预取共用一份映射；`createRoutePrefetcher` 负责去重、失败可重试、缓存已加载组件；`normalizePrefetchPath` 把 `/courses/:id` 归一到详情 loader。
+- `SideNav` / `MobileTabBar` / `CourseCard`：鼠标移入、键盘聚焦、触摸按下即预取对应页面。
+- `AppShell`：桌面端空闲时（`requestIdleCallback`，2.5s 兜底）预取全部页面；`saveData`/2g/离线/移动端跳过，避免浪费流量。
+- `PreloadedPage.tsx`：已预取的页面直接渲染缓存组件（不再走 `React.lazy` 的 Suspense 首次挂载延迟）；未预取时回退 lazy，行为与原来一致。
+- 缓存策略（`apps/api/src/lib/cache-control.ts` + `server.ts`）：`/assets/*` 一年 `immutable`；`/`、`/index.html`、SPA 深链 `no-cache`；`/sw.js`、`/precache-manifest.json` 禁止长缓存；`/theme-init.js` `no-cache`；API/`/ai`/`/llms.txt`/`/.well-known` 不覆盖。
+- 部署后需对所有新产物做一次 CDN 预热（见 `scripts/prewarm-assets.mjs`），避免首批用户请求落到边缘 MISS 后回源。
+- 测试：`app/__tests__/route-loaders.test.ts`（去重/失败重试/组件缓存/课程详情归一化）、`apps/api/tests/cache-control.test.ts`。

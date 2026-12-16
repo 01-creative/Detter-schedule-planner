@@ -1,15 +1,8 @@
 import { useState } from "react";
 import type { ReactNode } from "react";
-import {
-  CalendarDays,
-  MapPin,
-  Repeat,
-  Target,
-  Timer,
-  X,
-} from "lucide-react";
+import { CalendarDays, MapPin, Repeat, Target, Timer, X } from "lucide-react";
 import type { Goal, ParsedDraft, Quadrant } from "@detter/shared";
-import { Chip, cn } from "@detter/ui";
+import { Chip, DateTimeField, cn } from "@detter/ui";
 import { formatDurationMinutes, formatWhen } from "@/lib/format";
 import { normalizeTags, type CaptureTweaks, type TweakTarget } from "./overrides";
 
@@ -240,12 +233,13 @@ export function DraftChips({
         <div className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-border bg-surface-sunken/50 px-2.5 py-2">
           {active === "time" && (
             <>
-              <input
-                type="datetime-local"
-                aria-label="选择时间"
+              <DateTimeField
                 value={startAt ? toLocalInput(startAt) : ""}
-                onChange={(event) => patch({ startAt: fromLocalInput(event.target.value) })}
-                className="h-8 rounded-md border border-border bg-surface-solid px-2 text-caption text-ink-900"
+                label="选择时间"
+                size="sm"
+                defaultTime="09:00"
+                onChange={(next) => patch({ startAt: fromLocalInput(next) })}
+                className="min-w-0 max-w-full"
               />
               <label className="flex items-center gap-1.5 text-micro text-ink-700">
                 <input
