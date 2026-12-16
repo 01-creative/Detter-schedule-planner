@@ -157,25 +157,46 @@ describe("捕获面板 · 记录", () => {
     expect(rows).toEqual(["买牛奶和鸡蛋", "明天 交电费", "周五 复习线代 #学习"].sort());
   });
 
-  it("多行粘贴（无编号）：不再拆散，整段存成一条", async () => {
+  it("多行粘贴（无编号）：先进预览，默认整段存成一条", async () => {
     const user = userEvent.setup();
     const input = await openPanel(user);
 
     const pasted = "买牛奶\n明天 交电费\n周五 复习线代 #学习";
     fireEvent.paste(input, { clipboardData: { getData: () => pasted } });
 
-    // 没有编号也没有空行 → 只有一条，不弹批量预览（浏览器默认粘贴即可）
-    expect(screen.queryByRole("button", { name: "全部保存" })).not.toBeInTheDocument();
+    // 没有编号也没有空行 → 自动规则只切出一条；但仍进预览（给用户手动拆分的机会）
+    expect(await screen.findByText(/切成/)).toBeInTheDocument();
+    expect(screen.getAllByRole("textbox")).toHaveLength(2); // 主输入框 + 1 行预览
+    expect(screen.getByLabelText("第 1 条内容")).toHaveValue(pasted);
 
-    await user.click(input);
-    fireEvent.change(input, { target: { value: pasted } });
-    await user.keyboard("{Enter}");
+    await user.click(screen.getByRole("button", { name: "全部保存" }));
 
     await waitFor(async () => {
       expect(await db.inbox.count()).toBe(1);
     });
     const [item] = await db.inbox.toArray();
     expect(item?.rawText).toBe(pasted);
+  });
+
+  it("多行粘贴（无编号）：可在导入阶段按行拆开，再保存", async () => {
+    const user = userEvent.setup();
+    const input = await openPanel(user);
+
+    fireEvent.paste(input, {
+      clipboardData: { getData: () => "买牛奶\n明天 交电费\n周五 复习线代 #学习" },
+    });
+
+    expect(await screen.findByText(/切成/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "拆分第 1 条" }));
+    expect(screen.getAllByRole("textbox")).toHaveLength(4); // 主输入框 + 3 行预览
+
+    await user.click(screen.getByRole("button", { name: "全部保存" }));
+
+    await waitFor(async () => {
+      expect(await db.inbox.count()).toBe(3);
+    });
+    const rows = (await db.inbox.toArray()).map((row) => row.rawText).sort();
+    expect(rows).toEqual(["买牛奶", "明天 交电费", "周五 复习线代 #学习"].sort());
   });
 
   it("Ctrl+Shift+Enter：保存为 Q1，同时建任务并把记录标成已分诊", async () => {

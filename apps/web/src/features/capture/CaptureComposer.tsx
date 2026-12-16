@@ -296,12 +296,20 @@ export function CaptureComposer({
   const onPaste = useCallback((event: ClipboardEvent<HTMLTextAreaElement>) => {
     const text = event.clipboardData.getData("text/plain");
     const pieces = splitCaptureText(text);
-    // 只切出一条时什么都不做：让浏览器把整段原样粘进输入框，
-    // 由用户按一次回车存成**一条**多行记录（无编号的多行不再被拆散）。
-    if (pieces.length <= 1) return;
-    // 多行粘贴不直接写进输入框：先拆成 N 条给用户确认，避免把整个清单存成一条
+    const nonEmptyLines = text
+      .replace(/\r\n?/g, "\n")
+      .split("\n")
+      .filter((line) => line.trim().length > 0).length;
+    /*
+     * 单行文本交给浏览器原生粘贴；**多行就先进可编辑预览**，哪怕自动规则只切出一条。
+     *
+     * 为什么无编号多行也要预览：默认仍按「一条多行备注」存（不擅自拆），
+     * 但用户可能贴的是几件没编号的事——以前没有导入阶段的编辑入口，只能先存错再回收件箱拆。
+     * 现在预览里可以点「拆分」按行拆开、或合并/改字；不操作直接保存则保持整段一条。
+     */
+    if (pieces.length <= 1 && nonEmptyLines <= 1) return;
     event.preventDefault();
-    setBatch(pieces);
+    setBatch(pieces.length > 0 ? pieces : [text.trim()]);
   }, []);
 
   const onChange = (event: ChangeEvent<HTMLTextAreaElement>) => {
