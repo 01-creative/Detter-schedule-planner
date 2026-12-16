@@ -6,6 +6,7 @@ import { createConfig, type AppConfig } from "../src/env";
 import {
   computeFireTimes,
   formatInTimezone,
+  formatLeadDuration,
   runReminderTick,
   type ReminderTask,
 } from "../src/services/reminders/schedule";
@@ -16,7 +17,10 @@ import {
   generateEcdhKeyPair,
   importEcdhPrivateKeyJwk,
 } from "../src/services/reminders/webpush/webcrypto";
-import { createVapidAuthorization, parseVapidCredentials } from "../src/services/reminders/webpush/vapid";
+import {
+  createVapidAuthorization,
+  parseVapidCredentials,
+} from "../src/services/reminders/webpush/vapid";
 import type { VapidCredentials } from "../src/services/reminders/types";
 import {
   MIGRATIONS_DIR,
@@ -87,8 +91,12 @@ async function remindersFor(taskId: string): Promise<ReminderRecord[]> {
   );
 }
 
-async function notifications(): Promise<Array<{ id: string; title: string; body: string; reminder_id: string }>> {
-  return server.db.all("SELECT id, title, body, reminder_id FROM notifications ORDER BY created_at ASC");
+async function notifications(): Promise<
+  Array<{ id: string; title: string; body: string; reminder_id: string }>
+> {
+  return server.db.all(
+    "SELECT id, title, body, reminder_id FROM notifications ORDER BY created_at ASC",
+  );
 }
 
 function fakeFetch(
@@ -116,7 +124,12 @@ interface TestSubtle {
     extractable: boolean,
     usages: string[],
   ): Promise<CryptoKey>;
-  verify(algorithm: object, key: CryptoKey, signature: Uint8Array, data: Uint8Array): Promise<boolean>;
+  verify(
+    algorithm: object,
+    key: CryptoKey,
+    signature: Uint8Array,
+    data: Uint8Array,
+  ): Promise<boolean>;
 }
 
 const testSubtle = crypto.subtle as unknown as TestSubtle;
@@ -124,7 +137,10 @@ const testSubtle = crypto.subtle as unknown as TestSubtle;
 async function generateSubscriptionKeys(): Promise<{ p256dh: string; auth: string }> {
   const pair = await generateEcdhKeyPair();
   const raw = await exportRawPublicKey(pair.publicKey);
-  return { p256dh: base64UrlEncode(raw), auth: base64UrlEncode(crypto.getRandomValues(new Uint8Array(16))) };
+  return {
+    p256dh: base64UrlEncode(raw),
+    auth: base64UrlEncode(crypto.getRandomValues(new Uint8Array(16))),
+  };
 }
 
 async function generateVapid(): Promise<VapidCredentials> {
@@ -188,7 +204,9 @@ describe("提醒时间点计算", () => {
     expect(fireTimes).toEqual([base - 70 * MINUTE, base - 10 * MINUTE, base - 5 * MINUTE, base]);
 
     expect(computeFireTimes(task({ startAt: BASE + 8 * DAY }), BASE)).toEqual([]);
-    expect(computeFireTimes(task({ startAt: null, dueAt: BASE + HOUR }), BASE)).toEqual([BASE + HOUR]);
+    expect(computeFireTimes(task({ startAt: null, dueAt: BASE + HOUR }), BASE)).toEqual([
+      BASE + HOUR,
+    ]);
     expect(computeFireTimes(task({ remindOffsets: [5] }), BASE)).toEqual([]);
   });
 
@@ -198,7 +216,9 @@ describe("提醒时间点计算", () => {
     expect(computeFireTimes(task({ startAt: fireAt, remindOffsets: [0] }), BASE)).toEqual([fireAt]);
 
     // 超过 24 小时的老提醒仍然不进窗口（投递侧会标 expired）
-    expect(computeFireTimes(task({ startAt: BASE - 25 * HOUR, remindOffsets: [0] }), BASE)).toEqual([]);
+    expect(computeFireTimes(task({ startAt: BASE - 25 * HOUR, remindOffsets: [0] }), BASE)).toEqual(
+      [],
+    );
 
     // 边界：正好 24 小时前仍收
     const edge = BASE - 24 * HOUR;
@@ -218,7 +238,11 @@ describe("提醒时间点计算", () => {
 
 describe("提醒调度：物化、幂等、取消", () => {
   it("未完成任务生成 pending 行；完成/删除/无时间的任务不生成", async () => {
-    const active = await createTask({ title: "开会", startAt: BASE + 30 * MINUTE, remindOffsets: [10] });
+    const active = await createTask({
+      title: "开会",
+      startAt: BASE + 30 * MINUTE,
+      remindOffsets: [10],
+    });
     const done = await createTask({ title: "已完成", startAt: BASE + 30 * MINUTE, status: "done" });
     const noTime = await createTask({ title: "没时间", remindOffsets: [5] });
     const removed = await createTask({ title: "要删的", startAt: BASE + 30 * MINUTE });
@@ -253,7 +277,10 @@ describe("提醒调度：物化、幂等、取消", () => {
     await runReminderTick(server.db, BASE);
     expect(await remindersFor(task.id)).toHaveLength(1);
 
-    await call(server, "PATCH", `/api/v1/tasks/${task.id}`, { cookie, body: { startAt: BASE + 3 * HOUR } });
+    await call(server, "PATCH", `/api/v1/tasks/${task.id}`, {
+      cookie,
+      body: { startAt: BASE + 3 * HOUR },
+    });
     await runReminderTick(server.db, BASE + MINUTE);
 
     const rows = await remindersFor(task.id);
@@ -300,7 +327,9 @@ describe("inapp 渠道：到点发送与幂等", () => {
     await runReminderTick(server.db, BASE + 2 * MINUTE);
     expect(await notifications()).toHaveLength(1);
 
-    const refreshed = await call<TaskPayload>(server, "GET", `/api/v1/tasks/${task.id}`, { cookie });
+    const refreshed = await call<TaskPayload>(server, "GET", `/api/v1/tasks/${task.id}`, {
+      cookie,
+    });
     expect(refreshed.body.data?.remindedAt).toEqual([BASE + MINUTE]);
     expect(refreshed.body.data?.rev).toBeGreaterThan(task.rev);
   });
@@ -328,7 +357,11 @@ describe("inapp 渠道：到点发送与幂等", () => {
 describe("渠道降级", () => {
   it("微信临时失败 2 次后降级到 inapp；降级行同 tick 内完成投递", async () => {
     await putConfig({ channels: ["wechat", "inapp"], wechatToken: "tok_test_1234567890" });
-    const task = await createTask({ title: "微信不通", startAt: BASE + MINUTE, remindOffsets: [0] });
+    const task = await createTask({
+      title: "微信不通",
+      startAt: BASE + MINUTE,
+      remindOffsets: [0],
+    });
 
     const calls: string[] = [];
     const failing = fakeFetch(() => new Response("boom", { status: 500 }), calls);
@@ -350,14 +383,21 @@ describe("渠道降级", () => {
     expect(summary.sent).toBe(1);
 
     rows = await remindersFor(task.id);
-    expect(rows.find((row) => row.channel === "wechat")).toMatchObject({ status: "failed", attempts: 2 });
+    expect(rows.find((row) => row.channel === "wechat")).toMatchObject({
+      status: "failed",
+      attempts: 2,
+    });
     expect(rows.find((row) => row.channel === "inapp")).toMatchObject({ status: "sent" });
     expect(await notifications()).toHaveLength(1);
   });
 
   it("永久失败（未配置 token）立即降级，不浪费两次重试", async () => {
     await putConfig({ channels: ["wechat", "inapp"], clearWechatToken: true });
-    const task = await createTask({ title: "没 token", startAt: BASE + MINUTE, remindOffsets: [0] });
+    const task = await createTask({
+      title: "没 token",
+      startAt: BASE + MINUTE,
+      remindOffsets: [0],
+    });
 
     await runReminderTick(server.db, BASE);
     const summary = await runReminderTick(server.db, BASE + MINUTE);
@@ -372,7 +412,11 @@ describe("渠道降级", () => {
 
   it("微信成功时不降级：服务返回 code=200 即视为送达", async () => {
     await putConfig({ channels: ["wechat", "inapp"], wechatToken: "tok_test_1234567890" });
-    const task = await createTask({ title: "微信可达", startAt: BASE + MINUTE, remindOffsets: [0] });
+    const task = await createTask({
+      title: "微信可达",
+      startAt: BASE + MINUTE,
+      remindOffsets: [0],
+    });
 
     const seen: Array<{ url: string; body: string }> = [];
     const ok = fakeFetch((url, init) => {
@@ -409,7 +453,11 @@ describe("Web Push 订阅清理", () => {
     });
     expect(subscribed.status).toBe(200);
 
-    const task = await createTask({ title: "推送失效", startAt: BASE + MINUTE, remindOffsets: [0] });
+    const task = await createTask({
+      title: "推送失效",
+      startAt: BASE + MINUTE,
+      remindOffsets: [0],
+    });
     await runReminderTick(server.db, BASE, { vapid });
     const summary = await runReminderTick(server.db, BASE + MINUTE, {
       vapid,
@@ -464,7 +512,9 @@ describe("配置与通知箱", () => {
   it("微信 token 不回显：/settings 返回掩码，/reminders/config 只给布尔", async () => {
     await putConfig({ channels: ["wechat", "inapp"], wechatToken: "tok_secret_987654321" });
 
-    const settings = await call<Record<string, unknown>>(server, "GET", "/api/v1/settings", { cookie });
+    const settings = await call<Record<string, unknown>>(server, "GET", "/api/v1/settings", {
+      cookie,
+    });
     expect(settings.body.data?.["wechat.token"]).toBe("••••••••");
 
     const config = await call<Record<string, unknown>>(server, "GET", "/api/v1/reminders/config", {
@@ -480,25 +530,33 @@ describe("配置与通知箱", () => {
     await runReminderTick(server.db, BASE);
     await runReminderTick(server.db, BASE + MINUTE);
 
-    const list = await call<{ items: Array<{ id: string; readAt: number | null }>; unreadCount: number }>(
-      server,
-      "GET",
-      "/api/v1/reminders/notifications",
-      { cookie },
-    );
+    const list = await call<{
+      items: Array<{ id: string; readAt: number | null }>;
+      unreadCount: number;
+    }>(server, "GET", "/api/v1/reminders/notifications", { cookie });
     expect(list.status).toBe(200);
     expect(list.body.data?.items).toHaveLength(1);
     expect(list.body.data?.unreadCount).toBe(1);
 
-    const read = await call<{ updated: number }>(server, "POST", "/api/v1/reminders/notifications/read", {
-      cookie,
-      body: { all: true },
-    });
+    const read = await call<{ updated: number }>(
+      server,
+      "POST",
+      "/api/v1/reminders/notifications/read",
+      {
+        cookie,
+        body: { all: true },
+      },
+    );
     expect(read.body.data?.updated).toBe(1);
 
-    const after = await call<{ unreadCount: number }>(server, "GET", "/api/v1/reminders/notifications", {
-      cookie,
-    });
+    const after = await call<{ unreadCount: number }>(
+      server,
+      "GET",
+      "/api/v1/reminders/notifications",
+      {
+        cookie,
+      },
+    );
     expect(after.body.data?.unreadCount).toBe(0);
   });
 
@@ -515,7 +573,9 @@ describe("配置与通知箱", () => {
     expect(denied.status).toBe(403);
     expect(denied.body.error?.code).toBe("scope_insufficient");
 
-    const allowed = await call<{ users: number }>(server, "POST", "/api/v1/reminders/tick", { cookie });
+    const allowed = await call<{ users: number }>(server, "POST", "/api/v1/reminders/tick", {
+      cookie,
+    });
     expect(allowed.status).toBe(200);
     expect(allowed.body.data?.users).toBe(1);
   });
@@ -656,7 +716,10 @@ describe("Web Push 加密正确性", () => {
       alg: "ES256",
       typ: "JWT",
     });
-    const parsedClaims = JSON.parse(new TextDecoder().decode(base64UrlDecode(claims!))) as Record<string, unknown>;
+    const parsedClaims = JSON.parse(new TextDecoder().decode(base64UrlDecode(claims!))) as Record<
+      string,
+      unknown
+    >;
     expect(parsedClaims.aud).toBe("https://fcm.googleapis.com");
     expect(parsedClaims.sub).toBe("mailto:test@example.com");
     expect(Number(parsedClaims.exp)).toBeGreaterThan(Math.floor(BASE / 1000));
@@ -692,7 +755,11 @@ describe("三档提醒：按创建→截止跨度裁档", () => {
 
     await runReminderTick(server.db, BASE + 30 * HOUR);
     const rows = await remindersFor(task.id);
-    expect(rows.map((row) => row.fire_at)).toEqual([due - 72 * HOUR, due - 24 * HOUR, due - 2 * HOUR]);
+    expect(rows.map((row) => row.fire_at)).toEqual([
+      due - 72 * HOUR,
+      due - 24 * HOUR,
+      due - 2 * HOUR,
+    ]);
     expect(rows.every((row) => row.status === "pending")).toBe(true);
   });
 
@@ -743,5 +810,68 @@ describe("三档提醒：后一档触发时撤销前一档的未读", () => {
       [task.id],
     );
     expect(Number(unread?.count)).toBe(1);
+  });
+});
+
+describe("通知标题：相对截止/开始说「还有/已过」，不是相对提醒计划时刻", () => {
+  it("提前 3 天的提醒晚发 1 分钟：标题是「还有 3天」，不是「已过 1分钟」", async () => {
+    const due = BASE + 3 * DAY;
+    await createTask({ title: "课程大作业", dueAt: due, remindOffsets: [3 * 24 * 60] });
+
+    // 第一次 tick 已经晚于 fire_at（BASE）1 分钟：物化 + 投递在同一个 tick 内发生
+    await runReminderTick(server.db, BASE + MINUTE);
+
+    const notes = await notifications();
+    expect(notes).toHaveLength(1);
+    expect(notes[0]?.title).toBe("还有 3天：课程大作业");
+    expect(notes[0]?.title).not.toContain("已过");
+    expect(notes[0]?.body).toContain("截止");
+  });
+
+  it("提前 12 小时的提醒只晚 1 分钟：仍按原本的提前量显示「还有 12小时」", async () => {
+    const due = BASE + 12 * HOUR;
+    await createTask({ title: "课堂测验", dueAt: due, remindOffsets: [12 * 60] });
+
+    await runReminderTick(server.db, BASE + MINUTE);
+
+    const notes = await notifications();
+    expect(notes[0]?.title).toBe("还有 12小时：课堂测验");
+  });
+
+  it("停机补发晚了 3 小时但截止仍在未来：按真实剩余显示「还有 9小时」", async () => {
+    const due = BASE + 12 * HOUR;
+    await createTask({ title: "补发提醒", dueAt: due, remindOffsets: [12 * 60] });
+
+    // 停机 3 小时后才恢复：第一次 tick 直接补发 3 小时前的提醒，但截止还在 9 小时后
+    await runReminderTick(server.db, BASE + 3 * HOUR);
+
+    const notes = await notifications();
+    expect(notes[0]?.title).toBe("还有 9小时：补发提醒");
+    expect(notes[0]?.title).not.toContain("已过");
+  });
+
+  it("截止真的过去之后：才显示「已过 X」", async () => {
+    const due = BASE + HOUR;
+    await createTask({ title: "真的过期", dueAt: due, remindOffsets: [0] });
+
+    await runReminderTick(server.db, BASE);
+    await runReminderTick(server.db, due + 5 * MINUTE);
+
+    const notes = await notifications();
+    expect(notes[0]?.title).toBe("已过 5分钟：真的过期");
+  });
+});
+
+describe("formatLeadDuration：通知标题的时长粒度", () => {
+  it("分钟 / 小时 / 天，满 24 小时进一天", () => {
+    expect(formatLeadDuration(0)).toBe("0分钟");
+    expect(formatLeadDuration(59)).toBe("59分钟");
+    expect(formatLeadDuration(60)).toBe("1小时");
+    expect(formatLeadDuration(61)).toBe("1小时1分");
+    expect(formatLeadDuration(12 * 60)).toBe("12小时");
+    expect(formatLeadDuration(36 * 60)).toBe("1天12小时");
+    expect(formatLeadDuration(3 * 24 * 60)).toBe("3天");
+    // 2 天 23 小时 59 分 → 四舍五入到 3 天，避免「还有 2天23小时59分」的啰嗦
+    expect(formatLeadDuration(3 * 24 * 60 - 1)).toBe("3天");
   });
 });

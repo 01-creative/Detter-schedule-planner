@@ -7,6 +7,7 @@ import { AISettingsSection } from "@/features/settings/ai";
 import { AiChatSettingsSection } from "@/features/settings/ai/AiChatSettingsSection";
 import { ReminderSettingsSection } from "@/features/settings/reminders";
 import { CourseSettingsSection } from "@/features/courses/CourseSettingsSection";
+import { MasterPasswordCard } from "@/features/settings/account/MasterPasswordCard";
 import { getDeviceId, getDeviceName, getPlatform } from "@/lib/device";
 import { formatSyncTime } from "@/lib/format";
 import { retryFailed, syncNow } from "@/sync/client";
@@ -169,6 +170,9 @@ export default function SettingsPage() {
           </Button>
         </div>
       </Card>
+
+      <SectionLabel className="pt-2">账号与安全</SectionLabel>
+      <MasterPasswordCard />
 
       <SectionLabel className="pt-2">AI 与自动化</SectionLabel>
       <AiChatSettingsSection />

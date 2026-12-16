@@ -31,6 +31,7 @@ interface Notifier {
 ```bash
 npx web-push generate-vapid-keys
 ```
+
 写入服务端环境变量（`VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` / `VAPID_SUBJECT=mailto:you@example.com`）。
 前端从 `GET /api/v1/push/public-key` 拿公钥。
 
@@ -77,3 +78,14 @@ npx web-push generate-vapid-keys
 ## 6. 报告
 
 1. 文件清单；2. 测试输出；3. 真机推送验证记录（哪台设备、什么时间、收到与否）；4. 大陆网络下的实际表现；5. 遗留问题。
+
+## 7. 通知标题的「还有 / 已过」语义（2026-12-16 修复）
+
+- 标题里的「还有 X」/「已过 X」说的是**离截止（或开始）还有多久**，不是这条提醒自身比计划晚发了多久。
+- 旧逻辑按 `now - fire_at` 写：提前 3 天的提醒只要晚发 51 秒，标题就变成「已过 1 分钟」，而截止其实还在三天后。
+- 现逻辑（`schedule.ts` 的 `buildPayload` + `formatLeadDuration`）：
+  - 提前提醒按时发或晚 ≤2 分钟：按原提前量说「还有 X」（保持「提前 12 小时」这类干净读数）；
+  - 停机补发、晚较多但截止/开始仍在未来：按真实剩余说「还有 X」；
+  - 截止/开始真的过了：才说「已过 X」；
+  - 恰好现在：现在到期 / 现在开始；≥24 小时用「N天 / N天M小时」。
+- 历史误标数据：`scripts/backfill-notification-lead.mjs [dbPath] [--dry-run]` 只重算标题以「已过」开头的通知（正文/已读状态不动，可重复运行）；上线后已在公网库执行一次。

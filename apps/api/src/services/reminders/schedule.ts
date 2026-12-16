@@ -1,10 +1,14 @@
-import { formatDuration } from "@detter/shared";
 import { reminderTierOffsets } from "@detter/shared";
 import type { Db, DbStatement } from "../../db/types";
 import { uuidv7 } from "../../lib/ids";
 import { changeStatement, updateEntityStatement } from "../../repo/crud";
 import { runHomeworkDigest } from "../courses/digest";
-import { REMINDER_HORIZON_DAYS, REMINDER_MAX_ATTEMPTS, readReminderConfig, type ReadConfigOptions, } from "./config";
+import {
+  REMINDER_HORIZON_DAYS,
+  REMINDER_MAX_ATTEMPTS,
+  readReminderConfig,
+  type ReadConfigOptions,
+} from "./config";
 import { getNotifier } from "./notifiers";
 import { parseVapidCredentials } from "./webpush/vapid";
 import type {
@@ -228,7 +232,8 @@ function parseOffsets(raw: unknown): number[] {
   if (!Array.isArray(raw)) return [];
   const offsets: number[] = [];
   for (const item of raw) {
-    if (typeof item === "number" && Number.isFinite(item) && item >= 0) offsets.push(Math.trunc(item));
+    if (typeof item === "number" && Number.isFinite(item) && item >= 0)
+      offsets.push(Math.trunc(item));
   }
   return offsets;
 }
@@ -242,7 +247,8 @@ function parseTaskRow(row: TaskRow): ReminderTask {
     dueAt: asNullableInt(row.due_at),
     remindOffsets: parseOffsets(payload.remindOffsets),
     createdAt: asNullableInt(payload.createdAt),
-    title: typeof payload.title === "string" && payload.title.length > 0 ? payload.title : "未命名任务",
+    title:
+      typeof payload.title === "string" && payload.title.length > 0 ? payload.title : "未命名任务",
     quadrant: asNullableInt(payload.quadrant),
     notes: typeof payload.notes === "string" ? payload.notes : "",
     location: typeof payload.location === "string" ? payload.location : "",
@@ -271,27 +277,59 @@ export function formatInTimezone(timestamp: number, timezone: string): string {
   }
 }
 
-function buildPayload(task: ReminderTask, row: DueReminderRow, timezone: string, now: number): ReminderPayload {
+/**
+ * 通知标题里的「还剩多久」：给人看的粒度，不把 4320 分钟写成「72小时」。
+ * - 不到 1 小时：N分钟
+ * - 不到 1 天：N小时 / N小时M分
+ * - 1 天及以上：N天 / N天M小时（小时四舍五入，满 24 进 1 天）
+ */
+export function formatLeadDuration(minutes: number): string {
+  const m = Math.max(0, Math.round(minutes));
+  if (m < 60) return `${m}分钟`;
+  if (m < 24 * 60) {
+    const hours = Math.floor(m / 60);
+    const rest = m % 60;
+    return rest === 0 ? `${hours}小时` : `${hours}小时${rest}分`;
+  }
+  const days = Math.floor(m / (24 * 60));
+  const restHours = Math.round((m - days * 24 * 60) / 60);
+  if (restHours === 0) return `${days}天`;
+  if (restHours === 24) return `${days + 1}天`;
+  return `${days}天${restHours}小时`;
+}
+
+function buildPayload(
+  task: ReminderTask,
+  row: DueReminderRow,
+  timezone: string,
+  now: number,
+): ReminderPayload {
   const base = reminderBaseTime(task) ?? row.fire_at;
   const offsetMin = Math.max(0, Math.round((base - row.fire_at) / 60_000));
   const isDue = task.startAt === null;
   const when = formatInTimezone(base, timezone);
 
   /*
-   * 迟到的提醒要说清楚「你错过了」。
+   * 标题说的是「离截止/开始还有多久」，不是「这条提醒自身迟到了多久」。
    *
-   * 物化窗口现在会向前补 24 小时（见 computeFireTimes），这些行投递时
-   * fire_at 已经过去，再写「还有 12 小时」就是假话；改成「已过 X」。
+   * 旧实现按 (now - fire_at) 拼「已过 X」：一条提前 3 天的提醒只要晚发 51 秒，
+   * 标题就变成「已过 1 分钟」，而截止时间其实还在三天后——用户看到直接懵了。
+   * 现在分四种情况：
+   * - 提前提醒按时发（或只晚 ≤2 分钟）：按原本的提前量说「还有 X」，保持「提前 12 小时」这种干净读数；
+   * - 停机补发、晚了较多但截止/开始仍在未来：按真实剩余时间说「还有 X」，不会把未来截止说成已过；
+   * - 截止/开始真的过去了：才说「已过 X」，这时才是真的过期；
+   * - 恰好现在：现在到期 / 现在开始。
    */
   const lateMin = Math.max(0, Math.round((now - row.fire_at) / 60_000));
+  const remainingMin = Math.round((base - now) / 60_000);
   const lead =
-    lateMin >= 1
-      ? `已过 ${formatDuration(lateMin)}`
-      : offsetMin > 0
-        ? `还有 ${formatDuration(offsetMin)}`
-        : isDue
+    remainingMin <= -1
+      ? `已过 ${formatLeadDuration(-remainingMin)}`
+      : remainingMin === 0
+        ? isDue
           ? "现在到期"
-          : "现在开始";
+          : "现在开始"
+        : `还有 ${formatLeadDuration(lateMin <= 2 ? offsetMin : remainingMin)}`;
   const title = `${lead}：${task.title}`;
   const detail = [`${when} ${isDue ? "截止" : "开始"}`];
   if (task.location) detail.push(task.location);
@@ -404,7 +442,10 @@ async function materializeUser(
     const fireTimes = computeFireTimes(task, now);
     const validTimes = allFireTimes(task);
     for (const fireAt of fireTimes) {
-      pending.push({ statement: pendingInsertStatement(userId, task.id, fireAt, primary, now), counted: true });
+      pending.push({
+        statement: pendingInsertStatement(userId, task.id, fireAt, primary, now),
+        counted: true,
+      });
     }
 
     // 只取消「对不上当前时间/偏移」的 pending 行；过去的合法点留给投递阶段判 expired
@@ -451,7 +492,8 @@ async function loadDueReminders(
   now: number,
   excludeIds: string[],
 ): Promise<DueReminderRow[]> {
-  const exclusion = excludeIds.length > 0 ? ` AND r.id NOT IN (${excludeIds.map(() => "?").join(", ")})` : "";
+  const exclusion =
+    excludeIds.length > 0 ? ` AND r.id NOT IN (${excludeIds.map(() => "?").join(", ")})` : "";
   return db.all<DueReminderRow>(
     `SELECT r.id, r.user_id, r.task_id, r.fire_at, r.channel, r.attempts,
             t.payload, t.status AS task_status, t.deleted_at AS task_deleted_at,
@@ -465,7 +507,13 @@ async function loadDueReminders(
   );
 }
 
-async function markTaskReminded(db: Db, userId: string, taskId: string, fireAt: number, now: number): Promise<void> {
+async function markTaskReminded(
+  db: Db,
+  userId: string,
+  taskId: string,
+  fireAt: number,
+  now: number,
+): Promise<void> {
   const row = await db.first<{ payload: string; deleted_at: number | null; status: string }>(
     "SELECT payload, deleted_at, status FROM tasks WHERE id = ? AND user_id = ?",
     [taskId, userId],
@@ -479,7 +527,9 @@ async function markTaskReminded(db: Db, userId: string, taskId: string, fireAt: 
     : [];
   if (existing.includes(fireAt)) return;
 
-  const remindedAt = [...existing, fireAt].sort((left, right) => left - right).slice(-MAX_REMINDED_AT);
+  const remindedAt = [...existing, fireAt]
+    .sort((left, right) => left - right)
+    .slice(-MAX_REMINDED_AT);
   const rev = Number(payload.rev ?? 0) + 1;
   const next = { ...payload, id: taskId, remindedAt, rev, updatedAt: now, deletedAt: null };
 
@@ -527,9 +577,16 @@ async function processReminder(
     return;
   }
 
-  const task = row.payload && row.task_deleted_at === null && row.task_status !== null
-    ? parseTaskRow({ id: row.task_id, status: row.task_status, start_at: row.start_at, due_at: row.due_at, payload: row.payload })
-    : null;
+  const task =
+    row.payload && row.task_deleted_at === null && row.task_status !== null
+      ? parseTaskRow({
+          id: row.task_id,
+          status: row.task_status,
+          start_at: row.start_at,
+          due_at: row.due_at,
+          payload: row.payload,
+        })
+      : null;
 
   if (!task || task.status === "done" || task.status === "dropped") {
     await db.run("UPDATE reminders SET status = 'cancelled', error = ? WHERE id = ?", [
@@ -557,14 +614,17 @@ async function processReminder(
   try {
     result = await notifier.send(payload, { ...context, userId: row.user_id, now, config });
   } catch (error) {
-    result = { ok: false, error: `渠道异常：${error instanceof Error ? error.message : String(error)}` };
+    result = {
+      ok: false,
+      error: `渠道异常：${error instanceof Error ? error.message : String(error)}`,
+    };
   }
 
   if (result.ok) {
-    await db.run("UPDATE reminders SET status = 'sent', attempts = attempts + 1, sent_at = ?, error = NULL WHERE id = ?", [
-      now,
-      row.id,
-    ]);
+    await db.run(
+      "UPDATE reminders SET status = 'sent', attempts = attempts + 1, sent_at = ?, error = NULL WHERE id = ?",
+      [now, row.id],
+    );
     summary.sent += 1;
     await markTaskReminded(db, row.user_id, row.task_id, row.fire_at, now);
     return;
@@ -575,7 +635,11 @@ async function processReminder(
   const error = (result.error ?? "未知错误").slice(0, 500);
 
   if (!exhausted) {
-    await db.run("UPDATE reminders SET attempts = ?, error = ? WHERE id = ?", [attempts, error, row.id]);
+    await db.run("UPDATE reminders SET attempts = ?, error = ? WHERE id = ?", [
+      attempts,
+      error,
+      row.id,
+    ]);
     summary.retried += 1;
     return;
   }
@@ -591,7 +655,10 @@ async function processReminder(
 }
 
 async function readTimezone(db: Db, userId: string): Promise<string> {
-  const row = await db.first<{ timezone: string | null }>("SELECT timezone FROM users WHERE id = ?", [userId]);
+  const row = await db.first<{ timezone: string | null }>(
+    "SELECT timezone FROM users WHERE id = ?",
+    [userId],
+  );
   return row?.timezone && row.timezone.trim() ? row.timezone.trim() : "Asia/Shanghai";
 }
 
@@ -611,7 +678,9 @@ export async function runReminderTick(
 
   const userIds = options.userId
     ? [options.userId]
-    : (await db.all<{ id: string }>("SELECT id FROM users ORDER BY created_at ASC")).map((row) => row.id);
+    : (await db.all<{ id: string }>("SELECT id FROM users ORDER BY created_at ASC")).map(
+        (row) => row.id,
+      );
   summary.users = userIds.length;
 
   const maxRounds = Math.max(1, options.maxRounds ?? MAX_ROUNDS);
@@ -625,7 +694,14 @@ export async function runReminderTick(
       await materializeUser(db, userId, config, now, summary);
 
       const processed = new Set<string>();
-      const context = { db, timezone, config, vapid, pushEndpointAllowlist: allowlist, fetch: fetchImpl };
+      const context = {
+        db,
+        timezone,
+        config,
+        vapid,
+        pushEndpointAllowlist: allowlist,
+        fetch: fetchImpl,
+      };
 
       for (let round = 0; round < maxRounds; round += 1) {
         const due = await loadDueReminders(db, userId, now, [...processed]);
