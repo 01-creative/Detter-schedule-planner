@@ -31,7 +31,12 @@ function course(over: Partial<Course>): Course {
   } as Course;
 }
 
-const probability = course({ id: "c-prob", name: "概率统计（示例）", code: "MATH2001", teacher: "张老师" });
+const probability = course({
+  id: "c-prob",
+  name: "概率统计（示例）",
+  code: "MATH2001",
+  teacher: "张老师",
+});
 const english = course({ id: "c-eng", name: "大学英语写作", code: "ENG1003", teacher: "李老师" });
 const database = course({ id: "c-db", name: "数据库基础", code: "CS3004", teacher: "周老师" });
 const all = [probability, english, database];
@@ -45,6 +50,12 @@ describe("parseTagInput", () => {
   it("有 # 时按 # 分割多个标签", () => {
     expect(parseTagInput("数学#作业#期末")).toEqual(["数学", "作业", "期末"]);
     expect(parseTagInput("#前#后#")).toEqual(["前", "后"]);
+  });
+
+  it("单独一个 #XXX：标签本体不包含 #", () => {
+    expect(parseTagInput("#数学")).toEqual(["数学"]);
+    expect(parseTagInput("  ##数学  ")).toEqual(["数学"]);
+    expect(parseTagInput("#")).toEqual([]);
   });
 
   it("空输入返回空数组，重复标签去重", () => {
@@ -71,6 +82,12 @@ describe("matchCourses：智能联想", () => {
   it("打学科词「数学」也能联想到（课程名里没有这两个字）", () => {
     const hits = matchCourses(all, "数学");
     expect(hits.some((hit) => hit.course.id === "c-prob")).toBe(true);
+  });
+
+  it("带前导 # 的查询也能匹配（#数学 / #概率统计），不再把 # 当课程名的一部分", () => {
+    expect(matchCourses(all, "#数学")[0]?.course.id).toBe("c-prob");
+    expect(matchCourses(all, "#概率统计")[0]?.course.id).toBe("c-prob");
+    expect(matchCourses(all, "  #ENG1003 ")[0]?.course.id).toBe("c-eng");
   });
 
   it("能按课号和老师搜到", () => {

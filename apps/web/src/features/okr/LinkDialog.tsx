@@ -92,15 +92,16 @@ export function LinkDialog({ open, onOpenChange, okr, kr, goals, tasks }: LinkDi
   }, [open]);
 
   const filteredGoals = useMemo(() => {
-    const keyword = query.trim().toLowerCase();
-    const list = [...goals].sort((a, b) => Number(b.okrId === okr?.id) - Number(a.okrId === okr?.id));
-    return keyword
-      ? list.filter((goal) => goal.title.toLowerCase().includes(keyword))
-      : list;
+    // 允许直接输入「#标签」来搜标签
+    const keyword = query.trim().replace(/^#+/, "").toLowerCase();
+    const list = [...goals].sort(
+      (a, b) => Number(b.okrId === okr?.id) - Number(a.okrId === okr?.id),
+    );
+    return keyword ? list.filter((goal) => goal.title.toLowerCase().includes(keyword)) : list;
   }, [goals, query, okr?.id]);
 
   const filteredTasks = useMemo(() => {
-    const keyword = query.trim().toLowerCase();
+    const keyword = query.trim().replace(/^#+/, "").toLowerCase();
     const list = [...tasks].sort((a, b) => b.updatedAt - a.updatedAt);
     return keyword
       ? list.filter(
@@ -236,7 +237,9 @@ export function LinkDialog({ open, onOpenChange, okr, kr, goals, tasks }: LinkDi
                           style={{ backgroundColor: goal.color }}
                         />
                         <span className="min-w-0 flex-1">
-                          <span className="block truncate text-caption text-ink-900">{goal.title}</span>
+                          <span className="block truncate text-caption text-ink-900">
+                            {goal.title}
+                          </span>
                           <span className="block text-micro text-ink-300">
                             {goal.milestones.length > 0
                               ? `${goal.milestones.filter((milestone) => milestone.done).length}/${goal.milestones.length} 里程碑`
@@ -278,7 +281,9 @@ export function LinkDialog({ open, onOpenChange, okr, kr, goals, tasks }: LinkDi
                         style={{ backgroundColor: `var(--q${task.quadrant}-accent)` }}
                       />
                       <span className="min-w-0 flex-1">
-                        <span className="block truncate text-caption text-ink-900">{task.title}</span>
+                        <span className="block truncate text-caption text-ink-900">
+                          {task.title}
+                        </span>
                         <span className="block text-micro text-ink-300">
                           Q{task.quadrant} {QUADRANT_META[task.quadrant].name}
                           {task.status === "done" ? " · 已完成" : ""}

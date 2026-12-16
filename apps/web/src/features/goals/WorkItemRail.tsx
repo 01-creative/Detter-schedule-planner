@@ -106,6 +106,34 @@ export function WorkItemRail({ onCollapse, embedded = false, className }: WorkIt
     void setTaskDone(task, task.status !== "done");
   }, []);
 
+  /**
+   * 已完成任务：从平面隐藏 / 重新显示在平面。
+   * 只改 planeHidden（未完成时命令层会自动清掉），成功后 toast 文案与平面右键菜单一致。
+   */
+  const togglePlaneHidden = useCallback(
+    (task: Task) => {
+      const nextHidden = !task.planeHidden;
+      void patchTask(task, { planeHidden: nextHidden })
+        .then(() => {
+          toast({
+            title: nextHidden ? "已从平面隐藏" : "已重新显示在平面",
+            description: nextHidden
+              ? "右栏仍保留这张卡，可随时重新显示"
+              : "点已回到平面（位置按当前时刻）",
+            tone: "success",
+          });
+        })
+        .catch(() => {
+          toast({
+            title: nextHidden ? "隐藏失败" : "恢复失败",
+            description: "请刷新后再试",
+            tone: "danger",
+          });
+        });
+    },
+    [toast],
+  );
+
   const linkGoal = useCallback(
     (task: Task, goalId: string | null) => {
       void setTaskGoal(task, goalId)
@@ -244,6 +272,8 @@ export function WorkItemRail({ onCollapse, embedded = false, className }: WorkIt
                   onToggleDone={toggleDone}
                   onDelete={setDeleteTarget}
                   onLinkGoal={setGoalTarget}
+                  onTogglePlaneHidden={togglePlaneHidden}
+                  now={now}
                 />
               </Fragment>
             );

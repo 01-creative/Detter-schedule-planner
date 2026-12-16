@@ -39,7 +39,11 @@ async function countChanges(): Promise<number> {
 
 describe("服务端执行器：task", () => {
   it("create：rev=1，写实体 + 一条 changes", async () => {
-    const result = await run("task.create", { id: "task-1", title: "写周报", dueAt: NOW + 3_600_000 });
+    const result = await run("task.create", {
+      id: "task-1",
+      title: "写周报",
+      dueAt: NOW + 3_600_000,
+    });
 
     expect(result.rows[0]?.payload).toMatchObject({
       id: "task-1",
@@ -80,7 +84,9 @@ describe("服务端执行器：task", () => {
     await expect(run("task.create", { id: "task-1", title: "新的一条" })).rejects.toMatchObject({
       code: "conflict",
     });
-    const row = await db.first<{ payload: string }>("SELECT payload FROM tasks WHERE id = 'task-1'");
+    const row = await db.first<{ payload: string }>(
+      "SELECT payload FROM tasks WHERE id = 'task-1'",
+    );
     expect((JSON.parse(row?.payload as string) as { title: string }).title).toBe("原来那条");
     expect(await countChanges()).toBe(1);
   });
@@ -164,5 +170,46 @@ describe("服务端执行器：capture / course", () => {
   it("未知命令 → unknown_command", async () => {
     await expect(run("task.explode", {})).rejects.toBeInstanceOf(CommandError);
     await expect(run("task.explode", {})).rejects.toMatchObject({ code: "unknown_command" });
+  });
+
+  it("任务标签统一清洗；planeHidden 可改、可保留", async () => {
+    await run("task.create", {
+      id: "task-tags",
+      title: "标签任务",
+      tags: ["#作业", "作业", "#数学"],
+    });
+    const created = await db.first<{ payload: string }>(
+      "SELECT payload FROM tasks WHERE id = 'task-tags'",
+    );
+    expect((JSON.parse(created?.payload as string) as { tags: string[] }).tags).toEqual([
+      "作业",
+      "数学",
+    ]);
+
+    await run("task.update", { id: "task-tags", planeHidden: true });
+    const hidden = await db.first<{ payload: string }>(
+      "SELECT payload FROM tasks WHERE id = 'task-tags'",
+    );
+    expect((JSON.parse(hidden?.payload as string) as { planeHidden: boolean }).planeHidden).toBe(
+      true,
+    );
+
+    // 只改别的字段时，planeHidden 不应被清掉
+    await run("task.update", { id: "task-tags", title: "改个标题" });
+    const stillHidden = await db.first<{ payload: string }>(
+      "SELECT payload FROM tasks WHERE id = 'task-tags'",
+    );
+    expect(
+      (JSON.parse(stillHidden?.payload as string) as { planeHidden: boolean }).planeHidden,
+    ).toBe(true);
+
+    // 重新打开（非 done）时，自动清掉手动隐藏，避免下次完成又凭空消失
+    await run("task.update", { id: "task-tags", status: "todo" });
+    const reopened = await db.first<{ payload: string }>(
+      "SELECT payload FROM tasks WHERE id = 'task-tags'",
+    );
+    expect((JSON.parse(reopened?.payload as string) as { planeHidden: boolean }).planeHidden).toBe(
+      false,
+    );
   });
 });

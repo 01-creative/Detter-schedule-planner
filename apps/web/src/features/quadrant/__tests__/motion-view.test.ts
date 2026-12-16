@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { TaskSchema } from "@detter/shared";
+import { TaskSchema, dragScaleOf } from "@detter/shared";
 import type { Task } from "@detter/shared";
 import { computeBoardStats } from "../stats";
 import {
@@ -13,18 +13,25 @@ import {
   currentPointOf,
   defaultStopTimeMs,
   describeDirection,
+  dragScaleText,
+  emptyVectorLocks,
   effectiveQuadrantOf,
   formatAxisPosition,
   formatLocalMoment,
   formatSpeedValue,
-  isLogScaleDrag,
   isMotionActive,
   isMotionStopped,
   isVectorDragActive,
   layoutMotionLabels,
   motionStatusLine,
+  planeDirectionOf,
+  resolveVectorDrag,
+  screenUnitOf,
   speedReadout,
+  toggleVectorLock,
+  vectorLockActionForKey,
   VECTOR_DRAG_MIN_PX,
+  VECTOR_SCALE_LABELS,
 } from "../motion-view";
 
 /**
@@ -32,10 +39,10 @@ import {
  *
  * 这里覆盖的是浏览器验收里最容易「看着差不多、其实算错」的东西：
  * - 有效位置 & 象限统计（点跨过中轴后角标要跟着变）；
- * - 8 向方向描述、速度读数、对数刻度徽标；
+ * - 8 向方向描述、速度读数、新刻度（指数/线性/对数/封顶）徽标；
  * - 预测轨迹的节点 / 夹取 / 停止点 / 极慢速度的方向线兜底；
  * - 节点标签避让与平面边界；
- * - 矢量拖拽预览模型（线性 + 对数 + 指针拖出平面）；
+ * - 矢量拖拽预览模型（新刻度 + 240px 封顶 + M/N 锁 + 指针拖出平面）；
  * - 场景合成（选中 / Shift 全量 / 拖动抑制 / 矢量预览）。
  */
 
@@ -233,15 +240,36 @@ describe("速度读数 / 线性与对数刻度", () => {
     expect(speedReadout(0.5)).toBe("速度 0.5/h · 约 2 小时穿过平面");
   });
 
-  it("isLogScaleDrag：只有超过线性半径（120px）才进入对数刻度", () => {
-    expect(isLogScaleDrag(0)).toBe(false);
-    expect(isLogScaleDrag(119.9)).toBe(false);
-    expect(isLogScaleDrag(120)).toBe(false);
-    expect(isLogScaleDrag(120.1)).toBe(true);
-    expect(isLogScaleDrag(Number.NaN)).toBe(false);
+  it("新刻度四段与徽标文案：指数 / 线性 / 对数 / 已封顶", () => {
+    expect(VECTOR_SCALE_LABELS).toEqual({
+      exp: "指数刻度",
+      linear: "线性刻度",
+      log: "对数刻度",
+      capped: "已封顶",
+    });
+    expect(dragScaleText("exp")).toBe("指数刻度");
+    expect(dragScaleText("capped")).toBe("已封顶");
+    expect(dragScaleOf(0)).toBe("exp");
+    expect(dragScaleOf(2)).toBe("exp");
+    expect(dragScaleOf(50)).toBe("exp");
+    expect(dragScaleOf(50.1)).toBe("linear");
+    expect(dragScaleOf(120)).toBe("linear");
+    expect(dragScaleOf(120.1)).toBe("log");
+    expect(dragScaleOf(239.9)).toBe("log");
+    expect(dragScaleOf(240)).toBe("capped");
+    expect(dragScaleOf(300)).toBe("capped");
+    expect(dragScaleOf(Number.NaN)).toBe("exp");
   });
 
-  it("isVectorDragActive：4px 阈值", () => {
+  it("慢速读数：2px≈180天 / 50px≈7天 / 120px≈12小时 / 240px≈30分钟", () => {
+    expect(speedReadout(1 / 4320)).toBe("速度 0.0002/h · 约 180 天穿过平面");
+    expect(speedReadout(1 / 168)).toBe("速度 0.006/h · 约 7 天穿过平面");
+    expect(speedReadout(1 / 12)).toBe("速度 0.083/h · 约 12 小时穿过平面");
+    expect(speedReadout(2)).toBe("速度 2/h · 约 30 分钟穿过平面");
+  });
+
+  it("isVectorDragActive：2px 阈值（2px 就能赋约 180 天/平面的极慢矢量）", () => {
+    expect(VECTOR_DRAG_MIN_PX).toBe(2);
     expect(isVectorDragActive(VECTOR_DRAG_MIN_PX - 0.01)).toBe(false);
     expect(isVectorDragActive(VECTOR_DRAG_MIN_PX)).toBe(true);
   });
@@ -724,29 +752,78 @@ describe("layoutMotionLabels：节点 / 停止点标签摆放", () => {
 /* -------------------------------------------------------------------------- */
 
 describe("buildVectorDragModel：矢量拖拽的读数与预览", () => {
-  it("短距离（≤120px）走线性刻度，不显示对数徽标", () => {
+  it("2px：指数段起点，读数约 180 天；2px 就能形成有效矢量", () => {
     const model = buildVectorDragModel({
       taskId: "t",
       origin: { x: 0.2, y: 0.2 },
-      pointerPx: { x: 260, y: 120 }, // 从 (200,120) 向右 60px
+      pointerPx: { x: 202, y: 120 }, // 从 (200,120) 向右 2px
       size: SIZE,
       now: NOW,
     });
-    expect(model.distancePx).toBeCloseTo(60, 6);
-    expect(model.speed).toBeCloseTo(0.125, 6);
-    expect(model.logScale).toBe(false);
-    expect(model.scaleText).toBeNull();
-    expect(model.speedText).toBe("速度 0.13/h · 约 8 小时穿过平面");
-    expect(model.endPx).toEqual({ x: 260, y: 120 });
+    expect(model.rawDistancePx).toBeCloseTo(2, 6);
+    expect(model.lengthPx).toBeCloseTo(2, 6);
+    expect(model.speed).toBeCloseTo(1 / 4320, 10);
+    expect(model.scale).toBe("exp");
+    expect(model.scaleText).toBe("指数刻度");
+    expect(model.capped).toBe(false);
+    expect(model.lengthLocked).toBe(false);
+    expect(model.directionLocked).toBe(false);
+    expect(model.lockHint).toBe("M 锁长度 · N 锁方向");
+    expect(model.speedText).toBe("速度 0.0002/h · 约 180 天穿过平面");
+    expect(isVectorDragActive(model.lengthPx)).toBe(true);
+    expect(model.endPx).toEqual({ x: 202, y: 120 });
     expect(model.trajectory).not.toBeNull();
     expect(model.trajectory!.start).toEqual({ x: 200, y: 120 });
-    expect(model.readout.width).toBe(280);
-    expect(model.readout.height).toBe(30);
-    expect(model.readout.left).toBe(272);
+    expect(model.readout.width).toBe(300);
+    expect(model.readout.height).toBe(64);
+    expect(model.readout.left).toBe(214);
     expect(model.readout.top).toBe(132);
   });
 
-  it("超过 120px 改走对数刻度并标出「对数刻度」", () => {
+  it("50px：指数段终点，约 7 天；60px 起进入线性段", () => {
+    const at50 = buildVectorDragModel({
+      taskId: "t",
+      origin: { x: 0.2, y: 0.2 },
+      pointerPx: { x: 250, y: 120 }, // 向右 50px
+      size: SIZE,
+      now: NOW,
+    });
+    expect(at50.lengthPx).toBeCloseTo(50, 6);
+    expect(at50.speed).toBeCloseTo(1 / 168, 10);
+    expect(at50.scale).toBe("exp");
+    expect(at50.scaleText).toBe("指数刻度");
+    expect(at50.speedText).toBe("速度 0.006/h · 约 7 天穿过平面");
+    expect(at50.trajectory).not.toBeNull();
+    // 极慢速度：节点间隔自动放大到天级
+    expect(at50.trajectory!.milestones.map((m) => m.minutesFromNow)).toEqual([1440, 2880, 4320]);
+
+    const at60 = buildVectorDragModel({
+      taskId: "t",
+      origin: { x: 0.2, y: 0.2 },
+      pointerPx: { x: 260, y: 120 },
+      size: SIZE,
+      now: NOW,
+    });
+    expect(at60.scale).toBe("linear");
+    expect(at60.scaleText).toBe("线性刻度");
+    expect(at60.speed).toBeCloseTo(1 / 168 + ((1 / 12 - 1 / 168) * 10) / 70, 10);
+    expect(at60.speedText).toBe("速度 0.017/h · 约 2 天穿过平面");
+  });
+
+  it("120px：线性段终点，约 12 小时；200px 进入对数段", () => {
+    const at120 = buildVectorDragModel({
+      taskId: "t",
+      origin: { x: 0.2, y: 0.2 },
+      pointerPx: { x: 320, y: 120 }, // 向右 120px
+      size: SIZE,
+      now: NOW,
+    });
+    expect(at120.lengthPx).toBeCloseTo(120, 6);
+    expect(at120.speed).toBeCloseTo(1 / 12, 10);
+    expect(at120.scale).toBe("linear");
+    expect(at120.scaleText).toBe("线性刻度");
+    expect(at120.speedText).toBe("速度 0.083/h · 约 12 小时穿过平面");
+
     const model = buildVectorDragModel({
       taskId: "t",
       origin: { x: 0.5, y: 0.5 },
@@ -754,23 +831,64 @@ describe("buildVectorDragModel：矢量拖拽的读数与预览", () => {
       size: SIZE,
       now: NOW,
     });
-    expect(model.distancePx).toBeCloseTo(200, 6);
-    // 120px 线性到 0.25；200px 对数：0.25 + 1.75 * ln(200/120)/ln(10)
-    expect(model.speed).toBeCloseTo(0.638235, 5);
-    expect(model.logScale).toBe(true);
+    expect(model.rawDistancePx).toBeCloseTo(200, 6);
+    // 对数段：1/12 + (2 - 1/12) * ln(200/120)/ln(2)
+    expect(model.speed).toBeCloseTo(1 / 12 + (2 - 1 / 12) * (Math.log(200 / 120) / Math.log(2)), 6);
+    expect(model.scale).toBe("log");
     expect(model.scaleText).toBe("对数刻度");
-    expect(model.speedText).toBe("速度 0.64/h · 约 1.6 小时穿过平面");
+    expect(model.speedText).toBe("速度 1.5/h · 约 40 分钟穿过平面");
     expect(model.velocityX).toBeCloseTo(model.speed, 6);
     expect(model.velocityY).toBeCloseTo(0, 6);
     expect(model.trajectory).not.toBeNull();
-    // 速度 0.638/h → 20 分钟一个节点；预览轨迹从按下时的圆点位置出发
+    // 速度 1.5/h → 10 分钟一个节点；预览轨迹从按下时的圆点位置出发
     expect(model.trajectory!.milestones.map((m) => m.label)).toEqual([
+      "10 分钟后",
       "20 分钟后",
-      "40 分钟后",
-      "1 小时后",
+      "30 分钟后",
     ]);
-    expect(model.trajectory!.milestones[0]!.px).toBeCloseTo(500 + 0.638235 * (20 / 60) * 1000, 1);
-    expect(model.readout.height).toBe(48);
+    expect(model.trajectory!.milestones[0]!.px).toBeCloseTo(
+      500 + model.speed * (10 / 60) * 1000,
+      1,
+    );
+    expect(model.readout.height).toBe(64);
+  });
+
+  it("240px≈30 分钟；拖到 300px：长度封顶 240px、速度 2/h、徽标「已封顶」", () => {
+    const at240 = buildVectorDragModel({
+      taskId: "t",
+      origin: { x: 0.2, y: 0.2 },
+      pointerPx: { x: 440, y: 120 }, // 向右 240px
+      size: SIZE,
+      now: NOW,
+    });
+    expect(at240.lengthPx).toBeCloseTo(240, 6);
+    expect(at240.speed).toBeCloseTo(2, 10);
+    expect(at240.scale).toBe("capped");
+    expect(at240.scaleText).toBe("已封顶");
+    expect(at240.speedText).toBe("速度 2/h · 约 30 分钟穿过平面");
+
+    const beyond = buildVectorDragModel({
+      taskId: "t",
+      origin: { x: 0.2, y: 0.2 },
+      pointerPx: { x: 500, y: 120 }, // 向右 300px
+      size: SIZE,
+      now: NOW,
+    });
+    expect(beyond.rawDistancePx).toBeCloseTo(300, 6);
+    expect(beyond.lengthPx).toBeCloseTo(240, 6);
+    expect(beyond.capped).toBe(true);
+    expect(beyond.scale).toBe("capped");
+    expect(beyond.scaleText).toBe("已封顶");
+    expect(beyond.speed).toBeCloseTo(2, 10);
+    expect(beyond.velocityX).toBeCloseTo(2, 10);
+    // 箭头停在 240px，不跟着指针走到 300px
+    expect(beyond.endPx).toEqual({ x: 440, y: 120 });
+    expect(beyond.lineD).toBe("M 200 120 L 440 120");
+    expect(beyond.trajectory!.milestones.map((m) => m.label)).toEqual([
+      "10 分钟后",
+      "20 分钟后",
+      "30 分钟后",
+    ]);
   });
 
   it("方向：右上拖动 → 更紧急、更重要（x 增、y 减）", () => {
@@ -795,7 +913,11 @@ describe("buildVectorDragModel：矢量拖拽的读数与预览", () => {
       size: SIZE,
       now: NOW,
     });
-    expect(model.distancePx).toBeCloseTo(Math.hypot(200, 160), 6);
+    expect(model.rawDistancePx).toBeCloseTo(Math.hypot(200, 160), 6);
+    // 超过 240px → 有效长度封顶，速度 2/h
+    expect(model.lengthPx).toBeCloseTo(240, 6);
+    expect(model.speed).toBeCloseTo(2, 10);
+    expect(model.scale).toBe("capped");
     expect(model.endPx).toEqual({ x: 996, y: 596 });
     expect(model.readout.left).toBeGreaterThanOrEqual(8);
     expect(model.readout.left + model.readout.width).toBeLessThanOrEqual(SIZE.width - 8);
@@ -822,7 +944,426 @@ describe("buildVectorDragModel：矢量拖拽的读数与预览", () => {
     expect(model.trajectory).toBeNull();
     expect(model.arrow).toBeNull();
     expect(model.lineD).toBe("M 500 300");
-    expect(model.logScale).toBe(false);
+    expect(model.lengthPx).toBe(0);
+    expect(model.scale).toBe("exp");
+    expect(model.scaleText).toBe("指数刻度");
+    expect(model.lockHint).toBe("M 锁长度 · N 锁方向");
+    expect(model.lengthLocked).toBe(false);
+    expect(model.directionLocked).toBe(false);
+  });
+
+  it("锁长度（M）：箭头长度/速度固定在锁定值，只改方向；锁定值为 240 时仍封顶", () => {
+    const locks = toggleVectorLock(emptyVectorLocks(), "length", {
+      rawDistancePx: 100,
+      rawDirection: { x: 1, y: 0 },
+      lastDirection: null,
+    });
+    const model = buildVectorDragModel({
+      taskId: "t",
+      origin: { x: 0.5, y: 0.5 },
+      pointerPx: { x: 500, y: 200 }, // 指针向上走 100px，长度仍锁 100
+      size: SIZE,
+      now: NOW,
+      locks,
+      lastDirection: { x: 1, y: 0 },
+    });
+    expect(model.rawDistancePx).toBeCloseTo(100, 6);
+    expect(model.lengthPx).toBeCloseTo(100, 6);
+    expect(model.speed).toBeCloseTo(0.0612245, 6);
+    expect(model.scale).toBe("linear");
+    expect(model.endPx).toEqual({ x: 500, y: 200 });
+    expect(model.velocityY).toBeLessThan(0);
+    expect(model.velocityX).toBeCloseTo(0, 6);
+    expect(model.lengthLocked).toBe(true);
+    expect(model.directionLocked).toBe(false);
+    expect(model.lockHint).toBe("N 锁方向");
+
+    const cappedLock = toggleVectorLock(emptyVectorLocks(), "length", {
+      rawDistancePx: 300,
+      rawDirection: { x: 1, y: 0 },
+      lastDirection: null,
+    });
+    expect(cappedLock.lengthPx).toBe(240);
+    const cappedModel = buildVectorDragModel({
+      taskId: "t",
+      origin: { x: 0.5, y: 0.5 },
+      pointerPx: { x: 600, y: 300 },
+      size: SIZE,
+      now: NOW,
+      locks: cappedLock,
+      lastDirection: { x: 1, y: 0 },
+    });
+    expect(cappedModel.lengthPx).toBe(240);
+    expect(cappedModel.speed).toBeCloseTo(2, 10);
+    expect(cappedModel.scale).toBe("capped");
+    expect(cappedModel.capped).toBe(true);
+  });
+
+  it("锁方向（N）：指针距离只改长度/速度，方向固定；对角方向按平面归一化", () => {
+    const dir = planeDirectionOf(100, -100, SIZE)!;
+    const locks = toggleVectorLock(emptyVectorLocks(), "direction", {
+      rawDistancePx: Math.hypot(100, 100),
+      rawDirection: dir,
+      lastDirection: null,
+    });
+    const near = buildVectorDragModel({
+      taskId: "t",
+      origin: { x: 0.5, y: 0.5 },
+      pointerPx: { x: 550, y: 250 }, // 离开原点 70.71px
+      size: SIZE,
+      now: NOW,
+      locks,
+      lastDirection: dir,
+    });
+    const far = buildVectorDragModel({
+      taskId: "t",
+      origin: { x: 0.5, y: 0.5 },
+      pointerPx: { x: 700, y: 300 }, // 离开原点 200px
+      size: SIZE,
+      now: NOW,
+      locks,
+      lastDirection: dir,
+    });
+    expect(near.direction).toEqual(dir);
+    expect(far.direction).toEqual(dir);
+    expect(near.lengthPx).toBeCloseTo(Math.hypot(50, 50), 6);
+    expect(far.lengthPx).toBeCloseTo(200, 6);
+    expect(far.speed).toBeGreaterThan(near.speed);
+    expect(near.scale).toBe("linear");
+    expect(far.scale).toBe("log");
+    expect(near.endPx.x).toBeCloseTo(550, 3);
+    expect(near.endPx.y).toBeCloseTo(250, 3);
+    expect(near.lockHint).toBe("M 锁长度");
+    expect(near.directionLocked).toBe(true);
+    expect(near.lengthLocked).toBe(false);
+    // 屏幕上的位移仍沿对角线（45°），平面方向才是在 (dx/宽, dy/高) 下的锁定值
+    expect((far.velocityY * SIZE.height) / (far.velocityX * SIZE.width)).toBeCloseTo(-1, 6);
+  });
+
+  it("双锁（M+N）：鼠标移动不再改变矢量，预览即落库值；提示隐藏", () => {
+    const dir = planeDirectionOf(100, -100, SIZE)!;
+    let locks = toggleVectorLock(emptyVectorLocks(), "length", {
+      rawDistancePx: 120,
+      rawDirection: dir,
+      lastDirection: null,
+    });
+    locks = toggleVectorLock(locks, "direction", {
+      rawDistancePx: 120,
+      rawDirection: dir,
+      lastDirection: null,
+    });
+    const first = buildVectorDragModel({
+      taskId: "t",
+      origin: { x: 0.5, y: 0.5 },
+      pointerPx: { x: 800, y: 500 },
+      size: SIZE,
+      now: NOW,
+      locks,
+      lastDirection: dir,
+    });
+    const second = buildVectorDragModel({
+      taskId: "t",
+      origin: { x: 0.5, y: 0.5 },
+      pointerPx: { x: 510, y: 295 },
+      size: SIZE,
+      now: NOW,
+      locks,
+      lastDirection: dir,
+    });
+    expect(first.lengthPx).toBe(120);
+    expect(first.speed).toBeCloseTo(1 / 12, 10);
+    expect(first.direction).toEqual(dir);
+    expect(first.lockHint).toBeNull();
+    expect(first.lengthLocked).toBe(true);
+    expect(first.directionLocked).toBe(true);
+    expect(second.lengthPx).toBe(first.lengthPx);
+    expect(second.speed).toBe(first.speed);
+    expect(second.velocityX).toBeCloseTo(first.velocityX, 10);
+    expect(second.velocityY).toBeCloseTo(first.velocityY, 10);
+    expect(first.endPx.x).toBeCloseTo(500 + 120 * Math.SQRT1_2, 6);
+    expect(first.endPx.y).toBeCloseTo(300 - 120 * Math.SQRT1_2, 6);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/*                        M/N 锁定与有效矢量（纯函数）                          */
+/* -------------------------------------------------------------------------- */
+
+const ORIGIN = { x: 500, y: 300 };
+
+describe("planeDirectionOf / screenUnitOf：平面方向归一化", () => {
+  it("按 (dx/宽, dy/高) 归一化；屏幕斜线换回屏幕仍是同一条对角线", () => {
+    expect(planeDirectionOf(100, 0, SIZE)).toEqual({ x: 1, y: 0 });
+    expect(planeDirectionOf(0, -100, SIZE)).toEqual({ x: 0, y: -1 });
+    const diagonal = planeDirectionOf(100, 100, SIZE)!;
+    expect(diagonal.x).toBeCloseTo(0.514496, 5);
+    expect(diagonal.y).toBeCloseTo(0.857493, 5);
+    const screen = screenUnitOf(diagonal, SIZE)!;
+    expect(screen.x).toBeCloseTo(Math.SQRT1_2, 6);
+    expect(screen.y).toBeCloseTo(Math.SQRT1_2, 6);
+  });
+
+  it("指针在原点附近（<0.5px）没有方向；无效尺寸 / 零方向返回 null", () => {
+    expect(planeDirectionOf(0, 0, SIZE)).toBeNull();
+    expect(planeDirectionOf(0.3, 0.3, SIZE)).toBeNull();
+    expect(planeDirectionOf(100, 0, { width: 0, height: 600 })).toBeNull();
+    expect(screenUnitOf(null, SIZE)).toBeNull();
+    expect(screenUnitOf({ x: 0, y: 0 }, SIZE)).toBeNull();
+  });
+});
+
+describe("vectorLockActionForKey：M/N 大小写与 repeat", () => {
+  it("M/m 锁长度，N/n 锁方向，其它键忽略", () => {
+    expect(vectorLockActionForKey("m")).toBe("length");
+    expect(vectorLockActionForKey("M")).toBe("length");
+    expect(vectorLockActionForKey("n")).toBe("direction");
+    expect(vectorLockActionForKey("N")).toBe("direction");
+    expect(vectorLockActionForKey("Escape")).toBeNull();
+    expect(vectorLockActionForKey("Shift")).toBeNull();
+    expect(vectorLockActionForKey("b")).toBeNull();
+  });
+
+  it("event.repeat 全部忽略（按住 M/N 不会反复切换）", () => {
+    expect(vectorLockActionForKey("m", true)).toBeNull();
+    expect(vectorLockActionForKey("M", true)).toBeNull();
+    expect(vectorLockActionForKey("n", true)).toBeNull();
+    expect(vectorLockActionForKey("N", true)).toBeNull();
+  });
+});
+
+describe("toggleVectorLock：锁 / 解锁语义（纯函数，不改入参）", () => {
+  const lockContext = (
+    rawDistancePx: number,
+    rawDirection: { x: number; y: number } | null,
+    lastDirection: { x: number; y: number } | null = null,
+  ) => ({ rawDistancePx, rawDirection, lastDirection });
+
+  it("M 锁长度：保存当前有效长度并夹到 240；再按 M 解锁", () => {
+    const initial = emptyVectorLocks();
+    const locked = toggleVectorLock(initial, "length", lockContext(80, { x: 1, y: 0 }));
+    expect(locked).toEqual({ lengthPx: 80, direction: null });
+    expect(initial).toEqual({ lengthPx: null, direction: null });
+    expect(
+      toggleVectorLock(emptyVectorLocks(), "length", lockContext(300, { x: 1, y: 0 })).lengthPx,
+    ).toBe(240);
+    expect(toggleVectorLock(locked, "length", lockContext(80, { x: 1, y: 0 }))).toEqual({
+      lengthPx: null,
+      direction: null,
+    });
+  });
+
+  it("N 锁方向：原始方向 → 上一次有效方向 → {0,0}；再按 N 解锁", () => {
+    const raw = { x: 0.6, y: -0.8 };
+    const locked = toggleVectorLock(emptyVectorLocks(), "direction", lockContext(100, raw));
+    expect(locked.direction).toEqual(raw);
+    expect(locked.lengthPx).toBeNull();
+    expect(toggleVectorLock(locked, "direction", lockContext(100, raw)).direction).toBeNull();
+    expect(
+      toggleVectorLock(emptyVectorLocks(), "direction", lockContext(0, null, { x: 0, y: 1 }))
+        .direction,
+    ).toEqual({ x: 0, y: 1 });
+    expect(
+      toggleVectorLock(emptyVectorLocks(), "direction", lockContext(0, null)).direction,
+    ).toEqual({ x: 0, y: 0 });
+  });
+
+  it("两把锁互不干扰、可同时存在；解锁一把时另一把保留", () => {
+    const dir = { x: 0.5144957554275265, y: -0.8574929257125442 };
+    let locks = toggleVectorLock(emptyVectorLocks(), "length", lockContext(100, dir));
+    locks = toggleVectorLock(locks, "direction", lockContext(100, dir));
+    expect(locks).toEqual({ lengthPx: 100, direction: dir });
+    expect(toggleVectorLock(locks, "length", lockContext(100, dir))).toEqual({
+      lengthPx: null,
+      direction: dir,
+    });
+    expect(toggleVectorLock(locks, "direction", lockContext(100, dir))).toEqual({
+      lengthPx: 100,
+      direction: null,
+    });
+  });
+
+  it("每次新拖动从无锁开始（emptyVectorLocks 返回新对象）", () => {
+    const locks = emptyVectorLocks();
+    locks.lengthPx = 50;
+    locks.direction = { x: 1, y: 0 };
+    expect(emptyVectorLocks()).toEqual({ lengthPx: null, direction: null });
+  });
+});
+
+describe("resolveVectorDrag：原始指针 + 锁 → 有效矢量", () => {
+  const resolve = (
+    pointerPx: { x: number; y: number },
+    locks = emptyVectorLocks(),
+    lastDirection: { x: number; y: number } | null = null,
+  ) => resolveVectorDrag({ originPx: ORIGIN, pointerPx, size: SIZE, locks, lastDirection });
+
+  it("无锁：长度=min(指针距离,240)，方向跟指针，速度按新刻度", () => {
+    const right60 = resolve({ x: 560, y: 300 });
+    expect(right60.lengthPx).toBeCloseTo(60, 6);
+    expect(right60.scale).toBe("linear");
+    expect(right60.speed).toBeCloseTo(1 / 168 + ((1 / 12 - 1 / 168) * 10) / 70, 10);
+    expect(right60.direction).toEqual({ x: 1, y: 0 });
+    expect(right60.dxPx).toBeCloseTo(60, 6);
+    expect(right60.lengthLocked).toBe(false);
+    expect(right60.directionLocked).toBe(false);
+
+    const far = resolve({ x: 800, y: 300 });
+    expect(far.rawDistancePx).toBeCloseTo(300, 6);
+    expect(far.lengthPx).toBe(240);
+    expect(far.dxPx).toBe(240);
+    expect(far.speed).toBeCloseTo(2, 10);
+    expect(far.scale).toBe("capped");
+    expect(far.capped).toBe(true);
+    expect(far.nextLastDirection).toEqual({ x: 1, y: 0 });
+  });
+
+  it("锁长度（M）：换方向不改 speed / length；解锁后长度恢复跟随指针", () => {
+    const locked = toggleVectorLock(emptyVectorLocks(), "length", {
+      rawDistancePx: 100,
+      rawDirection: { x: 1, y: 0 },
+      lastDirection: null,
+    });
+    const lockState = resolve({ x: 600, y: 300 }, locked);
+    const up = resolve({ x: 500, y: 200 }, locked, { x: 1, y: 0 });
+    const right = resolve({ x: 700, y: 300 }, locked, { x: 1, y: 0 });
+    expect(up.lengthPx).toBe(100);
+    expect(right.lengthPx).toBe(100);
+    expect(up.speed).toBeCloseTo(lockState.speed, 10);
+    expect(right.speed).toBeCloseTo(lockState.speed, 10);
+    expect(up.speed).toBeCloseTo(0.06122449, 6);
+    expect(up.direction).toEqual({ x: 0, y: -1 });
+    expect(up.velocityY).toBeCloseTo(-up.speed, 10);
+    expect(up.velocityX).toBeCloseTo(0, 10);
+    expect(right.direction).toEqual({ x: 1, y: 0 });
+    expect(right.velocityX).toBeCloseTo(right.speed, 10);
+    expect(up.lengthLocked).toBe(true);
+    expect(up.directionLocked).toBe(false);
+
+    const unlocked = toggleVectorLock(locked, "length", {
+      rawDistancePx: 200,
+      rawDirection: { x: 1, y: 0 },
+      lastDirection: null,
+    });
+    const after = resolve({ x: 700, y: 300 }, unlocked);
+    expect(after.lengthPx).toBe(200);
+    expect(after.scale).toBe("log");
+    expect(after.speed).toBeCloseTo(1.495851, 5);
+  });
+
+  it("锁方向（N）：改距离只改速度/长度，方向固定为按下时的平面方向", () => {
+    const lockedDir = planeDirectionOf(100, -100, SIZE)!;
+    const locks = toggleVectorLock(emptyVectorLocks(), "direction", {
+      rawDistancePx: Math.hypot(100, 100),
+      rawDirection: lockedDir,
+      lastDirection: null,
+    });
+    const near = resolve({ x: 550, y: 250 }, locks, lockedDir);
+    const far = resolve({ x: 700, y: 300 }, locks, lockedDir);
+    expect(near.direction).toEqual(lockedDir);
+    expect(far.direction).toEqual(lockedDir);
+    expect(near.lengthPx).toBeCloseTo(Math.hypot(50, 50), 6);
+    expect(far.lengthPx).toBeCloseTo(200, 6);
+    expect(far.speed).toBeGreaterThan(near.speed);
+    expect(near.dxPx).toBeCloseTo(Math.hypot(50, 50) * Math.SQRT1_2, 6);
+    expect(near.dyPx).toBeCloseTo(-Math.hypot(50, 50) * Math.SQRT1_2, 6);
+    expect((far.velocityY * SIZE.height) / (far.velocityX * SIZE.width)).toBeCloseTo(-1, 6);
+    expect(far.directionLocked).toBe(true);
+    expect(far.lengthLocked).toBe(false);
+
+    const unlocked = toggleVectorLock(locks, "direction", {
+      rawDistancePx: 200,
+      rawDirection: { x: 1, y: 0 },
+      lastDirection: lockedDir,
+    });
+    const after = resolve({ x: 700, y: 300 }, unlocked, lockedDir);
+    expect(after.direction).toEqual({ x: 1, y: 0 });
+    expect(after.velocityY).toBeCloseTo(0, 10);
+    expect(after.lengthPx).toBeCloseTo(200, 6);
+  });
+
+  it("双锁（M+N）：鼠标怎么动都不变；解锁其中一把只放开对应维度", () => {
+    const dir = planeDirectionOf(100, -100, SIZE)!;
+    let locks = toggleVectorLock(emptyVectorLocks(), "length", {
+      rawDistancePx: 100,
+      rawDirection: dir,
+      lastDirection: null,
+    });
+    locks = toggleVectorLock(locks, "direction", {
+      rawDistancePx: 100,
+      rawDirection: dir,
+      lastDirection: null,
+    });
+    const first = resolve({ x: 900, y: 500 }, locks, dir);
+    const second = resolve({ x: 520, y: 280 }, locks, dir);
+    expect(first.lengthPx).toBe(100);
+    expect(first.speed).toBeCloseTo(0.06122449, 6);
+    expect(first.velocityX).toBeCloseTo(second.velocityX, 10);
+    expect(first.velocityY).toBeCloseTo(second.velocityY, 10);
+    expect(second.lengthPx).toBe(100);
+    expect(first.direction).toEqual(dir);
+
+    // 只解锁 M：方向仍锁，长度跟指针（200px）
+    const onlyDirection = toggleVectorLock(locks, "length", {
+      rawDistancePx: 200,
+      rawDirection: { x: 1, y: 0 },
+      lastDirection: null,
+    });
+    const lengthFree = resolve({ x: 700, y: 300 }, onlyDirection, dir);
+    expect(lengthFree.lengthPx).toBe(200);
+    expect(lengthFree.direction).toEqual(dir);
+    expect(lengthFree.speed).toBeCloseTo(1.495851, 5);
+
+    // 只解锁 N：长度仍锁 100，方向跟指针
+    const onlyLength = toggleVectorLock(locks, "direction", {
+      rawDistancePx: 100,
+      rawDirection: dir,
+      lastDirection: null,
+    });
+    const directionFree = resolve({ x: 700, y: 300 }, onlyLength, dir);
+    expect(directionFree.lengthPx).toBe(100);
+    expect(directionFree.direction).toEqual({ x: 1, y: 0 });
+    expect(directionFree.speed).toBeCloseTo(0.06122449, 6);
+  });
+
+  it("指针回到原点：锁长度沿用上一次有效方向；没有任何方向时矢量视为 0", () => {
+    const lockedLength = { lengthPx: 80, direction: null };
+    const withLast = resolve({ x: 500, y: 300 }, lockedLength, { x: 0, y: -1 });
+    expect(withLast.rawDirection).toBeNull();
+    expect(withLast.direction).toEqual({ x: 0, y: -1 });
+    expect(withLast.lengthPx).toBe(80);
+    expect(withLast.direction).toBeTruthy();
+    expect(withLast.velocityY).toBeCloseTo(-withLast.speed, 10);
+    expect(withLast.speed).toBeCloseTo(1 / 168 + ((1 / 12 - 1 / 168) * 30) / 70, 10);
+
+    const noDirection = resolve({ x: 500, y: 300 }, lockedLength, null);
+    expect(noDirection.direction).toBeNull();
+    expect(noDirection.lengthPx).toBe(0);
+    expect(noDirection.speed).toBe(0);
+    expect(noDirection.velocityX).toBe(0);
+    expect(noDirection.velocityY).toBe(0);
+
+    // 在原点按 N 且没有历史方向 → 锁到 {0,0}，矢量保持 0
+    const lockedZero = toggleVectorLock(emptyVectorLocks(), "direction", {
+      rawDistancePx: 0,
+      rawDirection: null,
+      lastDirection: null,
+    });
+    expect(lockedZero.direction).toEqual({ x: 0, y: 0 });
+    const zero = resolve({ x: 600, y: 300 }, { ...lockedZero, lengthPx: 100 }, null);
+    expect(zero.direction).toBeNull();
+    expect(zero.lengthPx).toBe(0);
+    expect(zero.speed).toBe(0);
+
+    // 在原点按 N 但有历史方向 → 锁到历史方向；移动后只改长度
+    const lockedLast = toggleVectorLock(emptyVectorLocks(), "direction", {
+      rawDistancePx: 0,
+      rawDirection: null,
+      lastDirection: { x: 0, y: -1 },
+    });
+    const fromLast = resolve({ x: 500, y: 200 }, lockedLast, { x: 0, y: -1 });
+    expect(fromLast.direction).toEqual({ x: 0, y: -1 });
+    expect(fromLast.lengthPx).toBe(100);
+    expect(fromLast.velocityY).toBeCloseTo(-fromLast.speed, 10);
   });
 });
 
@@ -874,7 +1415,7 @@ describe("buildPlaneMotionScene：选中 / Shift 全量 / 抑制 / 矢量预览"
   });
   const tasks = [selected, other, still, stopped, withFutureStop, stopOnly];
 
-  it("只选中一个点：只画它的轨迹（全部节点标签），停止标记始终显示", () => {
+  it("只选中一个点：只画它的轨迹（全部节点标签）；未选中任务的停止标记不再常显", () => {
     const scene = buildPlaneMotionScene({
       tasks,
       now: NOW,
@@ -885,17 +1426,70 @@ describe("buildPlaneMotionScene：选中 / Shift 全量 / 抑制 / 矢量预览"
     expect(scene.trajectories.map((t) => t.taskId)).toEqual(["a"]);
     expect(scene.selectedTaskId).toBe("a");
     expect(scene.trajectories[0]!.milestones.every((m) => m.showLabel)).toBe(true);
-    expect(scene.stopMarkers.map((m) => m.taskId).sort()).toEqual(["d", "e", "f"]);
-    expect(
-      scene.labels
-        .filter((l) => l.kind === "stop")
-        .map((l) => l.taskId)
-        .sort(),
-    ).toEqual(["d", "e", "f"]);
-    // 选中任务的 3 个节点标签 + 3 个停止点标签
+    // a 本身没有中止点；d（已停止）、e（未选中）、f（已停止但无速度）都没有轨迹 → 都不显示中止点
+    expect(scene.stopMarkers).toEqual([]);
+    expect(scene.labels.filter((l) => l.kind === "stop")).toEqual([]);
+    // 选中任务的 3 个节点标签
     expect(scene.labels.filter((l) => l.kind === "milestone")).toHaveLength(3);
-    expect(scene.labels.filter((l) => l.kind === "stop")).toHaveLength(3);
     expect(scene.vector).toBeNull();
+  });
+
+  it("选中带中止点的运动点：轨迹与中止点一起显示；取消选中后中止点也隐藏", () => {
+    const selectedStop = buildPlaneMotionScene({
+      tasks,
+      now: NOW,
+      size: SIZE,
+      selectedId: "e",
+      showAll: false,
+    });
+    expect(selectedStop.trajectories.map((t) => t.taskId)).toEqual(["e"]);
+    expect(selectedStop.stopMarkers.map((m) => m.taskId)).toEqual(["e"]);
+    expect(selectedStop.stopMarkers[0]!.reached).toBe(false);
+    expect(selectedStop.labels.filter((l) => l.kind === "stop")).toHaveLength(1);
+    expect(selectedStop.labels.filter((l) => l.kind === "stop")[0]!.tone).toBe("selected");
+
+    const deselected = buildPlaneMotionScene({
+      tasks,
+      now: NOW,
+      size: SIZE,
+      selectedId: null,
+      showAll: false,
+    });
+    expect(deselected.trajectories).toEqual([]);
+    expect(deselected.stopMarkers).toEqual([]);
+    expect(deselected.labels).toEqual([]);
+
+    // 无选中但按住 Shift：e 的轨迹与中止点一起出现，标签按「全部」语气
+    const shiftAll = buildPlaneMotionScene({
+      tasks,
+      now: NOW,
+      size: SIZE,
+      selectedId: null,
+      showAll: true,
+    });
+    expect(shiftAll.trajectories.map((t) => t.taskId)).toEqual(["a", "b", "e"]);
+    expect(shiftAll.stopMarkers.map((m) => m.taskId)).toEqual(["e"]);
+    expect(shiftAll.labels.filter((l) => l.kind === "stop")[0]!.tone).toBe("all");
+  });
+
+  it("已到达中止时刻（不再 active）不显示轨迹与中止点：选中它或 Shift 都不会画", () => {
+    const selectedStopped = buildPlaneMotionScene({
+      tasks,
+      now: NOW,
+      size: SIZE,
+      selectedId: "d",
+      showAll: true,
+    });
+    expect(selectedStopped.trajectories.some((t) => t.taskId === "d")).toBe(false);
+    expect(selectedStopped.stopMarkers.some((m) => m.taskId === "d")).toBe(false);
+    expect(selectedStopped.selectedTaskId).toBeNull();
+    // 仍在运动的 e 有轨迹 → 它的中止点照常显示
+    expect(selectedStopped.stopMarkers.map((m) => m.taskId)).toEqual(["e"]);
+    // 只有 velocityStopAt、没有速度的 f 没有轨迹 → 中止点也不显示
+    expect(selectedStopped.stopMarkers.some((m) => m.taskId === "f")).toBe(false);
+    expect(buildStopMarker(stopped, NOW, SIZE)?.reached, "标记本身仍可构造，只是场景不画").toBe(
+      true,
+    );
   });
 
   it("按住 Shift：所有仍在运动的点都显示轨迹；未选中的更淡且只标首尾", () => {
@@ -912,12 +1506,13 @@ describe("buildPlaneMotionScene：选中 / Shift 全量 / 抑制 / 矢量预览"
     expect(otherTrajectory.milestones.map((m) => m.showLabel)).toEqual([true, false, true]);
     const selectedTrajectory = scene.trajectories.find((t) => t.taskId === "a")!;
     expect(selectedTrajectory.milestones.every((m) => m.showLabel)).toBe(true);
-    // 已停止的 d 不画未来轨迹，但停止标记仍在
+    // 已停止的 d 既不画未来轨迹，也不显示中止点（规则与轨迹一致）
     expect(scene.trajectories.some((t) => t.taskId === "d")).toBe(false);
-    expect(scene.stopMarkers.some((m) => m.taskId === "d")).toBe(true);
-    // 标签：a 全部 3 个 + b 首尾 2 个 + e 首尾 1 个（只有一个节点）+ 3 个停止点
+    expect(scene.stopMarkers.some((m) => m.taskId === "d")).toBe(false);
+    expect(scene.stopMarkers.map((m) => m.taskId)).toEqual(["e"]);
+    // 标签：a 全部 3 个 + b 首尾 2 个 + e 首尾 1 个（只有一个节点）+ e 的 1 个中止点
     expect(scene.labels.filter((l) => l.kind === "milestone")).toHaveLength(6);
-    expect(scene.labels.filter((l) => l.kind === "stop")).toHaveLength(3);
+    expect(scene.labels.filter((l) => l.kind === "stop")).toHaveLength(1);
   });
 
   it("被普通拖动 / 坐标预览占用的任务：旧轨迹与旧停止标记都先藏起来", () => {

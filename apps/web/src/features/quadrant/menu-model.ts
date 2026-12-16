@@ -1,5 +1,6 @@
 import { QUADRANT_META, QUADRANT_ORDER } from "@detter/shared";
 import type { Goal, Quadrant, Task } from "@detter/shared";
+import { planeVisibilityAction } from "@/features/goals/work-items";
 
 /**
  * 右键菜单的「模型」。
@@ -27,6 +28,8 @@ export interface TaskMenuContext {
   goals: readonly Goal[];
   /** 卡片当前所在象限（菜单里的「移动到」用它标出当前位置） */
   quadrant: Quadrant;
+  /** 当前时刻：判断已完成任务是否在 24h 窗口内 / 是否已自动隐藏（默认 Date.now()） */
+  now?: number;
 }
 
 /** 空白色右键：只需要「在此新建任务」，别把整张任务菜单搬过来。 */
@@ -55,8 +58,27 @@ export function buildMotionContextMenu({
   ];
 }
 
-export function buildTaskContextMenu({ task, goals, quadrant }: TaskMenuContext): MenuEntry[] {
+export function buildTaskContextMenu({
+  task,
+  goals,
+  quadrant,
+  now = Date.now(),
+}: TaskMenuContext): MenuEntry[] {
   const done = task.status === "done";
+  /*
+   * 已完成任务的「平面可见性」入口：
+   * 在平面上 → 从平面隐藏；手动隐藏且未满 24h → 重新显示；满 24h 自动隐藏 → 不给假入口。
+   */
+  const planeVisibility = planeVisibilityAction(task, now);
+  const planeVisibilityItems: MenuEntry[] = planeVisibility
+    ? [
+        {
+          type: "item",
+          key: "toggle-plane-hidden",
+          label: planeVisibility === "hide" ? "从平面隐藏" : "重新显示在平面",
+        },
+      ]
+    : [];
 
   return [
     { type: "item", key: "new", label: "新建任务" },
@@ -67,6 +89,7 @@ export function buildTaskContextMenu({ task, goals, quadrant }: TaskMenuContext)
       label: done ? "取消完成" : "完成",
       shortcut: "Space",
     },
+    ...planeVisibilityItems,
     {
       type: "submenu",
       key: "move",

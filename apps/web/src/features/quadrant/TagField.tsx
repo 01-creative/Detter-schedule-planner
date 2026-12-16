@@ -44,27 +44,48 @@ export function TagField({
   }, [tags, courses]);
 
   const plain = useMemo(() => tags.filter((tag) => !tag.startsWith(COURSE_TAG_PREFIX)), [tags]);
-  const suggestions = useMemo(() => matchCourses(courses, text), [courses, text]);
-  const canCreate = text.trim().length > 0 && suggestions.length === 0;
+  /*
+   * 输入可能同时包含多个标签（`#作业 #数学`）：
+   * - 联想只针对「正在输入的最后一个标签」；
+   * - 前导 # 由 parseTagInput 剥掉，联想/新建标签都用归一化后的词，避免出现「##数学」。
+   */
+  const parts = useMemo(() => parseTagInput(text), [text]);
+  const query = parts.length > 0 ? parts[parts.length - 1]! : "";
+  const suggestions = useMemo(() => matchCourses(courses, query), [courses, query]);
+  const canCreate = query.length > 0 && suggestions.length === 0;
 
   const commitText = () => {
-    const parts = parseTagInput(text);
-    if (parts.length === 0) return;
-    // 整段正好命中一门课 → 直接绑定，不用再点
-    const exact = suggestions.find((hit) => hit.course.name === parts[0]);
+    const currentParts = parseTagInput(text);
+    if (currentParts.length === 0) return;
     let next = [...tags];
-    for (const part of parts) {
+    let matchedCourse: Course | null = null;
+    for (const part of currentParts) {
       if (part.startsWith(COURSE_TAG_PREFIX)) continue;
+      // 整段正好是某门课的名字 → 绑定课程；不再额外生成同名普通标签
+      if (!matchedCourse) {
+        const hit: Course | undefined = courses.find((course) => course.name === part);
+        if (hit) {
+          matchedCourse = hit;
+          continue;
+        }
+      }
       if (!next.includes(part)) next.push(part);
     }
-    if (exact) next = withCourseTag(next, exact.course);
+    if (matchedCourse) next = withCourseTag(next, matchedCourse);
     onChange(next);
     setText("");
     setOpen(false);
   };
 
   const bindCourse = (course: Course) => {
-    onChange(withCourseTag(tags, course));
+    const currentParts = parseTagInput(text);
+    const next = [...tags];
+    // 最后一个片段是正在匹配的课程；前面已经打完的片段照常落成普通标签
+    for (const part of currentParts.slice(0, -1)) {
+      if (part.startsWith(COURSE_TAG_PREFIX)) continue;
+      if (part !== course.name && !next.includes(part)) next.push(part);
+    }
+    onChange(withCourseTag(next, course));
     setText("");
     setOpen(false);
   };
@@ -164,7 +185,9 @@ export function TagField({
                 />
                 <span className="flex-1 truncate text-ink-900">{course.name}</span>
                 <span className="text-micro text-ink-400">
-                  {reason === "abbr" || reason === "subject" ? "联想" : course.teacher || course.code}
+                  {reason === "abbr" || reason === "subject"
+                    ? "联想"
+                    : course.teacher || course.code}
                 </span>
               </button>
             </li>
@@ -180,7 +203,7 @@ export function TagField({
                 className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-body hover:bg-surface-sunken"
               >
                 <span className="text-micro text-ink-400">新建标签</span>
-                <span className="flex-1 truncate text-ink-900">#{text.trim()}</span>
+                <span className="flex-1 truncate text-ink-900">#{query}</span>
               </button>
             </li>
           )}

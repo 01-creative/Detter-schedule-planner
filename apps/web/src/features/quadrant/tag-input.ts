@@ -18,7 +18,10 @@ export function parseTagInput(raw: string): string[] {
   const trimmed = raw.trim();
   if (!trimmed) return [];
   const parts = trimmed.includes("#")
-    ? trimmed.split("#").map((part) => part.trim()).filter(Boolean)
+    ? trimmed
+        .split("#")
+        .map((part) => part.trim())
+        .filter(Boolean)
     : [trimmed];
   const seen = new Set<string>();
   for (const part of parts) seen.add(part);
@@ -70,7 +73,12 @@ export interface CourseMatch {
  * 返回空数组表示「没有匹配」，此时 UI 应该让用户把它当成新标签。
  */
 export function matchCourses(courses: readonly Course[], query: string, limit = 6): CourseMatch[] {
-  const q = query.trim();
+  /*
+   * 用户在联想框里经常直接打「#数学」：前导 # 是标签语法，不是课程名的一部分。
+   * 不剥掉它，`#数学` 会匹配不到「概率统计」，界面上还会显示成「新建标签 ##数学」，
+   * 让人以为 # 被塞进了标签里。这里统一归一化，调用方不必各自处理。
+   */
+  const q = query.trim().replace(/^#+/, "").trim();
   if (!q) return [];
   const lower = q.toLowerCase();
   const subjectKeywords = SUBJECT_HINTS[q] ?? [];

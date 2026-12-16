@@ -308,6 +308,7 @@ AI 输出建议 → 用户确认 → 用 `triage_inbox` 批量写入（或手动
 - **错误语义**：未配 key → `code: not_configured` + `details.reason: "ai_not_configured"`（503）；厂商 401 → `ai_auth_failed`（密钥擦除）；429 → `rate_limited`；超时 → 504。响应与日志都不回显密钥。
 - **审计**：浏览器会话触发的工具写操作以 `actor: "ai:web"` 记入 `audit_log`（如 `mcp.create_task`），与 API Key 调用（`ai:apikey`）可区分。
 - **T-N**：经命令层/MCP 创建的任务由服务端分配 `seq`（见 `apps/api/src/commands/executor.ts`），AI 建完可用 `T-N` 向用户确认。
+- **标签**：AI 传 `tags: ["#作业"]` 也会由 `TaskSchema` 统一清洗成 `作业`（见 `01-DATA-MODEL.md §3.3.3`）；`search` 工具同时按标题、备注与标签查找，`#标签` / `标签` 都能命中。
 
 ### 6.3 已知边界
 

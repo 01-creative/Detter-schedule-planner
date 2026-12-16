@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { GoalSchema, TaskSchema } from "@detter/shared";
+import { DONE_PLANE_TTL_MS } from "@/features/goals/work-items";
 import { buildCellContextMenu, buildMotionContextMenu, buildTaskContextMenu } from "../menu-model";
 import type { MenuEntry } from "../menu-model";
 
@@ -134,6 +135,116 @@ describe("buildTaskContextMenu", () => {
   it("删除项是危险项", () => {
     const items = buildTaskContextMenu({ task: task({}), goals: [], quadrant: 1 });
     expect(findEntry(items, "delete")).toMatchObject({ danger: true });
+  });
+
+  describe("已完成任务的平面可见性（手动隐藏 / 24h 自动隐藏）", () => {
+    const NOW = 100 * DONE_PLANE_TTL_MS;
+    const HOUR = 60 * 60 * 1000;
+
+    it("已完成且在平面上：在「取消完成」后给出「从平面隐藏」", () => {
+      const items = buildTaskContextMenu({
+        task: task({ status: "done", completedAt: NOW - HOUR }),
+        goals: [],
+        quadrant: 1,
+        now: NOW,
+      });
+      expect(findEntry(items, "toggle-plane-hidden")).toMatchObject({
+        type: "item",
+        key: "toggle-plane-hidden",
+        label: "从平面隐藏",
+      });
+      const labels = items
+        .filter(
+          (entry): entry is Extract<MenuEntry, { type: "item" | "submenu" }> =>
+            entry.type !== "separator",
+        )
+        .map((entry) => entry.label);
+      expect(labels.slice(0, 4)).toEqual(["新建任务", "取消完成", "从平面隐藏", "移动到"]);
+      // 未完成任务的菜单元数据不因这个功能变化
+      expect(
+        buildTaskContextMenu({ task: task({}), goals: [], quadrant: 1, now: NOW }),
+      ).not.toContainEqual(expect.objectContaining({ key: "toggle-plane-hidden" }));
+    });
+
+    it("手动隐藏且在 24h 窗口内：给出「重新显示在平面」", () => {
+      const items = buildTaskContextMenu({
+        task: task({ status: "done", completedAt: NOW - HOUR, planeHidden: true }),
+        goals: [],
+        quadrant: 1,
+        now: NOW,
+      });
+      expect(findEntry(items, "toggle-plane-hidden")).toMatchObject({
+        label: "重新显示在平面",
+      });
+    });
+
+    it("完成已满 24h（自动隐藏）：不给恢复项（手动标记过的也不给）", () => {
+      const autoHidden = buildTaskContextMenu({
+        task: task({ status: "done", completedAt: NOW - DONE_PLANE_TTL_MS }),
+        goals: [],
+        quadrant: 1,
+        now: NOW,
+      });
+      expect(findEntry(autoHidden, "toggle-plane-hidden")).toBeUndefined();
+
+      const manualTooOld = buildTaskContextMenu({
+        task: task({
+          status: "done",
+          completedAt: NOW - DONE_PLANE_TTL_MS - HOUR,
+          planeHidden: true,
+        }),
+        goals: [],
+        quadrant: 1,
+        now: NOW,
+      });
+      expect(findEntry(manualTooOld, "toggle-plane-hidden")).toBeUndefined();
+    });
+
+    it("未完成 / 已放弃的任务：即使 planeHidden=true 也不给隐藏/恢复项", () => {
+      for (const status of ["todo", "doing", "dropped"] as const) {
+        const items = buildTaskContextMenu({
+          task: task({ status, planeHidden: true, completedAt: NOW - HOUR }),
+          goals: [],
+          quadrant: 1,
+          now: NOW,
+        });
+        expect(findEntry(items, "toggle-plane-hidden")).toBeUndefined();
+      }
+    });
+
+    it("老数据没有 completedAt：按 updatedAt 判断；手动隐藏且未满 24h 可恢复", () => {
+      const recent = buildTaskContextMenu({
+        task: task({ status: "done", completedAt: null, updatedAt: NOW - HOUR }),
+        goals: [],
+        quadrant: 1,
+        now: NOW,
+      });
+      expect(findEntry(recent, "toggle-plane-hidden")).toMatchObject({ label: "从平面隐藏" });
+
+      const hiddenRecent = buildTaskContextMenu({
+        task: task({
+          status: "done",
+          completedAt: null,
+          updatedAt: NOW - HOUR,
+          planeHidden: true,
+        }),
+        goals: [],
+        quadrant: 1,
+        now: NOW,
+      });
+      expect(findEntry(hiddenRecent, "toggle-plane-hidden")).toMatchObject({
+        label: "重新显示在平面",
+      });
+    });
+
+    it("不传 now 时按当前时间判断（默认参数不破坏旧调用）", () => {
+      const oldDone = task({
+        status: "done",
+        completedAt: Date.now() - DONE_PLANE_TTL_MS - 60_000,
+      });
+      const items = buildTaskContextMenu({ task: oldDone, goals: [], quadrant: 1 });
+      expect(findEntry(items, "toggle-plane-hidden")).toBeUndefined();
+    });
   });
 });
 

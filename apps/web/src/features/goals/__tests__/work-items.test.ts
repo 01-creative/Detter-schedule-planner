@@ -8,6 +8,7 @@ import {
   isFinished,
   isHiddenFromPlane,
   isOverdue,
+  planeVisibilityAction,
   sortWorkItems,
 } from "../work-items";
 
@@ -156,5 +157,104 @@ describe("已完成任务在平面上的 24 小时窗口", () => {
       updatedAt: NOW - DONE_PLANE_TTL_MS,
     });
     expect(isHiddenFromPlane(legacyDone, NOW)).toBe(true);
+  });
+
+  it("已完成任务可手动提前隐藏：planeHidden=true 时立刻隐藏（未满 24h 也一样）", () => {
+    const justDone = makeTask({
+      status: "done",
+      completedAt: NOW - 60_000,
+      planeHidden: true,
+    });
+    expect(isHiddenFromPlane(justDone, NOW)).toBe(true);
+    expect(isHiddenFromPlane(makeTask({ status: "done", completedAt: NOW - 60_000 }), NOW)).toBe(
+      false,
+    );
+  });
+
+  it("手动隐藏只对 done 生效：todo / doing / dropped 即使 planeHidden=true 也强制显示", () => {
+    for (const status of ["todo", "doing", "dropped"] as const) {
+      const task = makeTask({
+        status,
+        completedAt: NOW - 60_000,
+        planeHidden: true,
+      });
+      expect(isHiddenFromPlane(task, NOW), `${status} 不得因 planeHidden 隐藏`).toBe(false);
+    }
+  });
+
+  it("恢复显示：planeHidden 清回 false 后，未满 24h 的任务重新出现在平面", () => {
+    const hidden = makeTask({
+      status: "done",
+      completedAt: NOW - 60_000,
+      planeHidden: true,
+    });
+    expect(isHiddenFromPlane(hidden, NOW)).toBe(true);
+    expect(isHiddenFromPlane({ ...hidden, planeHidden: false }, NOW)).toBe(false);
+  });
+
+  it("手动隐藏叠加 24h：即使 planeHidden=false，完成满 24h 仍自动隐藏", () => {
+    const oldDone = makeTask({
+      status: "done",
+      completedAt: NOW - DONE_PLANE_TTL_MS,
+      planeHidden: false,
+    });
+    expect(isHiddenFromPlane(oldDone, NOW)).toBe(true);
+    // 手动隐藏后满 24h：仍隐藏，且不再可恢复
+    expect(isHiddenFromPlane({ ...oldDone, planeHidden: true }, NOW)).toBe(true);
+  });
+});
+
+describe("planeVisibilityAction：菜单里能隐藏还是恢复", () => {
+  const NOW = 100 * DONE_PLANE_TTL_MS;
+  const HOUR = 60 * 60 * 1000;
+
+  it("done 且在平面上 → hide；手动隐藏且未满 24h → restore", () => {
+    expect(planeVisibilityAction(makeTask({ status: "done", completedAt: NOW - HOUR }), NOW)).toBe(
+      "hide",
+    );
+    expect(
+      planeVisibilityAction(
+        makeTask({ status: "done", completedAt: NOW - HOUR, planeHidden: true }),
+        NOW,
+      ),
+    ).toBe("restore");
+    // 老数据没有 completedAt，按 updatedAt 判断
+    expect(
+      planeVisibilityAction(
+        makeTask({
+          status: "done",
+          completedAt: null,
+          updatedAt: NOW - HOUR,
+          planeHidden: true,
+        }),
+        NOW,
+      ),
+    ).toBe("restore");
+  });
+
+  it("已满 24h 自动隐藏 → 不给恢复项（不管是否手动标记过）", () => {
+    const autoHidden = makeTask({ status: "done", completedAt: NOW - DONE_PLANE_TTL_MS });
+    expect(planeVisibilityAction(autoHidden, NOW)).toBeNull();
+    expect(planeVisibilityAction({ ...autoHidden, planeHidden: true }, NOW)).toBeNull();
+    // 距离 24h 还差 1ms：仍是手动可恢复窗口
+    expect(
+      planeVisibilityAction(
+        makeTask({
+          status: "done",
+          completedAt: NOW - DONE_PLANE_TTL_MS + 1,
+          planeHidden: true,
+        }),
+        NOW,
+      ),
+    ).toBe("restore");
+  });
+
+  it("未完成 / 已放弃永远不给平面可见性操作（planeHidden=true 也不行）", () => {
+    for (const status of ["todo", "doing", "dropped"] as const) {
+      expect(
+        planeVisibilityAction(makeTask({ status, planeHidden: true }), NOW),
+        status,
+      ).toBeNull();
+    }
   });
 });

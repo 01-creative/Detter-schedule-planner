@@ -91,6 +91,8 @@ const updateFields = z.object({
   manualQuadrant: z.boolean().optional(),
   posX: z.number().optional(),
   posY: z.number().optional(),
+  /** 已完成任务手动从平面隐藏 / 恢复显示（见 entities.TaskSchema.planeHidden） */
+  planeHidden: z.boolean().optional(),
   velocityX: z.number().min(-10).max(10).optional(),
   velocityY: z.number().min(-10).max(10).optional(),
   velocityAt: nullableInt.optional(),
@@ -235,6 +237,12 @@ export const taskUpdate = defineCommand({
     // 状态联动完成时间：done 写 now，重新打开清空；显式传 completedAt 时以调用方为准
     if (patch.status !== undefined && patch.completedAt === undefined) {
       patch.completedAt = patch.status === "done" ? ctx.now : null;
+    }
+
+    // 重新打开已完成任务时，清掉「手动从平面隐藏」：
+    // 否则用户把任务改回未完成后点回来，下次再标记完成会直接消失，像是丢了。
+    if (patch.status !== undefined && patch.status !== "done" && patch.planeHidden === undefined) {
+      patch.planeHidden = false;
     }
 
     const offsets = Array.isArray(patch.remindOffsets)

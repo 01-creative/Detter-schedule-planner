@@ -37,6 +37,7 @@ function renderCard(task: Task, overrides: Record<string, unknown> = {}) {
     onToggleDone: vi.fn(),
     onDelete: vi.fn(),
     onLinkGoal: vi.fn(),
+    onTogglePlaneHidden: vi.fn(),
   };
   const view = render(
     <WorkItemCard task={task} goal={null} course={null} {...handlers} {...overrides} />,
@@ -132,5 +133,92 @@ describe("WorkItemCard", () => {
     expect(screen.getByText("紧急 0.20 · 重要 0.20")).toBeInTheDocument();
     const item = container.querySelector("[data-work-item='task-1']");
     expect(item?.getAttribute("data-quadrant")).toBe("4");
+  });
+});
+
+describe("WorkItemCard：已完成任务的平面隐藏入口", () => {
+  const NOW = new Date(2026, 11, 16, 12, 0, 0, 0).getTime();
+  const MINUTE = 60_000;
+  const HOUR = 60 * MINUTE;
+  const DAY = 24 * HOUR;
+
+  it("已完成且在平面上：菜单有「从平面隐藏」，点击走回调；不显示隐藏标记", async () => {
+    const task = makeTask({ status: "done", completedAt: NOW - HOUR, planeHidden: false });
+    const { onTogglePlaneHidden, container } = renderCard(task, { now: NOW });
+    const item = container.querySelector("[data-work-item='task-1']");
+    expect(item?.getAttribute("data-plane-hidden")).toBeNull();
+    expect(container.querySelector("[data-plane-hidden-badge]")).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "「交高数作业」更多操作" }));
+    const hide = screen.getByRole("menuitem", { name: "从平面隐藏" });
+    expect(screen.getByRole("menuitem", { name: "取消完成" })).toBeInTheDocument();
+    await userEvent.click(hide);
+    expect(onTogglePlaneHidden).toHaveBeenCalledWith(task);
+  });
+
+  it("手动隐藏且在 24h 窗口内：显示「已从平面隐藏」标记，菜单是「重新显示在平面」", async () => {
+    const task = makeTask({
+      status: "done",
+      completedAt: NOW - HOUR,
+      planeHidden: true,
+    });
+    const { onTogglePlaneHidden, container } = renderCard(task, { now: NOW });
+    const item = container.querySelector("[data-work-item='task-1']");
+    expect(item?.getAttribute("data-plane-hidden")).toBe("true");
+    expect(screen.getByText("已从平面隐藏")).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "「交高数作业」更多操作" }));
+    expect(screen.queryByRole("menuitem", { name: "从平面隐藏" })).toBeNull();
+    await userEvent.click(screen.getByRole("menuitem", { name: "重新显示在平面" }));
+    expect(onTogglePlaneHidden).toHaveBeenCalledWith(task);
+  });
+
+  it("完成满 24h 自动隐藏：显示「已自动隐藏」标记，菜单不再给隐藏/恢复项", async () => {
+    const task = makeTask({
+      status: "done",
+      completedAt: NOW - DAY - MINUTE,
+      planeHidden: false,
+    });
+    const { container } = renderCard(task, { now: NOW });
+    const item = container.querySelector("[data-work-item='task-1']");
+    expect(item?.getAttribute("data-plane-hidden")).toBe("true");
+    expect(screen.getByText("已自动隐藏")).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "「交高数作业」更多操作" }));
+    expect(screen.queryByRole("menuitem", { name: "从平面隐藏" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "重新显示在平面" })).toBeNull();
+    // 其它操作仍在
+    expect(screen.getByRole("menuitem", { name: "取消完成" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "删除" })).toBeInTheDocument();
+  });
+
+  it("手动隐藏后也满 24h：仍显示标记，但不给「重新显示」（时间到了恢复也看不到）", async () => {
+    const task = makeTask({
+      status: "done",
+      completedAt: NOW - DAY - HOUR,
+      planeHidden: true,
+    });
+    renderCard(task, { now: NOW });
+    expect(screen.getByText("已从平面隐藏")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "「交高数作业」更多操作" }));
+    expect(screen.queryByRole("menuitem", { name: "重新显示在平面" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "从平面隐藏" })).toBeNull();
+  });
+
+  it("普通任务与已放弃任务：没有隐藏标记，也没有平面隐藏菜单项", async () => {
+    for (const overrides of [
+      {},
+      { status: "dropped" as const, completedAt: NOW - HOUR },
+      { status: "todo" as const, planeHidden: true },
+    ]) {
+      const task = makeTask({ ...overrides, id: "task-x", title: "普通任务" });
+      const view = renderCard(task, { now: NOW });
+      expect(view.container.querySelector("[data-plane-hidden]")).toBeNull();
+      expect(view.container.querySelector("[data-plane-hidden-badge]")).toBeNull();
+      await userEvent.click(screen.getByRole("button", { name: "「普通任务」更多操作" }));
+      expect(screen.queryByRole("menuitem", { name: "从平面隐藏" })).toBeNull();
+      expect(screen.queryByRole("menuitem", { name: "重新显示在平面" })).toBeNull();
+      view.unmount();
+    }
   });
 });

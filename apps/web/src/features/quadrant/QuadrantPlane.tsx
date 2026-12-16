@@ -1,13 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
 import type { Course, Goal, Quadrant, Task } from "@detter/shared";
-import {
-  QUADRANT_META,
-  hasMotion,
-  setMotion,
-  velocityForDrag,
-  type MotionPatch,
-} from "@detter/shared";
+import { QUADRANT_META, hasMotion, setMotion, type MotionPatch } from "@detter/shared";
 import { cn } from "@detter/ui";
 import { formatWhen } from "@/lib/format";
 import { courseIdFromTags, resolveTaskColor } from "@/lib/task-color";
@@ -32,8 +26,15 @@ import { useMediaQuery } from "./useMediaQuery";
 import {
   buildPlaneMotionScene,
   currentPointOf,
+  emptyVectorLocks,
   isVectorDragActive,
   motionStatusLine,
+  planeDirectionOf,
+  resolveVectorDrag,
+  toggleVectorLock,
+  vectorLockActionForKey,
+  type PlaneDirection,
+  type VectorLockState,
 } from "./motion-view";
 
 /**
@@ -96,6 +97,8 @@ interface VectorVisual {
   taskId: string;
   origin: PlanePoint;
   pointerPx: { x: number; y: number };
+  locks: VectorLockState;
+  lastDirection: PlaneDirection | null;
   committing: boolean;
 }
 
@@ -105,6 +108,8 @@ interface VectorSession {
   rect: DOMRect;
   origin: PlanePoint;
   pointerPx: { x: number; y: number };
+  locks: VectorLockState;
+  lastDirection: PlaneDirection | null;
   raf: number;
   cleanup: (() => void) | null;
 }
@@ -419,6 +424,8 @@ export function QuadrantPlane({
               taskId: vectorVisual.taskId,
               origin: vectorVisual.origin,
               pointerPx: vectorVisual.pointerPx,
+              locks: vectorVisual.locks,
+              lastDirection: vectorVisual.lastDirection,
             }
           : null,
       }),
@@ -494,11 +501,13 @@ export function QuadrantPlane({
    * Ctrl / Cmd + 左键拖动：从圆点拖出速度矢量。
    *
    * 与普通拖动的区别：
-   * - 圆点不动，鼠标位置决定「方向 + 大小」（前 120px 线性，之后对数）；
+   * - 圆点不动，鼠标位置决定「方向 + 大小」（指数 → 线性 → 对数 → 240px 封顶）；
+   * - 拖动中按 M 锁长度 / N 锁方向（只持续本次拖动，可同时锁，重复按键忽略）；
    * - 拖动中实时画矢量线、读数、虚线预测轨迹与未来节点（由 motionScene 计算）；
-   * - 松手才落库；拖动距离 < 4px 视为 Ctrl+点击，取消且不改变原矢量；
+   * - 松手才落库；有效长度 < 2px 视为 Ctrl+点击，取消且不改变原矢量；
    * - Esc / 指针取消 / 窗口失焦都会取消本次拖拽；
    * - 落库完成前保留预览，避免圆点闪回旧轨道。
+   * - 预览与落库共用 resolveVectorDrag，保证「所画即所存」。
    */
   const beginVectorDrag = useCallback(
     (task: Task, event: ReactPointerEvent<HTMLElement>, plane: HTMLDivElement) => {
@@ -519,30 +528,56 @@ export function QuadrantPlane({
         rect,
         origin,
         pointerPx: { x: event.clientX - rect.left, y: event.clientY - rect.top },
+        locks: emptyVectorLocks(),
+        lastDirection: null,
         raf: 0,
         cleanup: null,
       };
       vectorSessionRef.current = session;
 
       const originPx = { x: origin.x * rect.width, y: origin.y * rect.height };
-      const distanceOf = (pointerPx: { x: number; y: number }) =>
-        Math.hypot(pointerPx.x - originPx.x, pointerPx.y - originPx.y);
+      const planeSize = { width: rect.width, height: rect.height };
+      /** 当前指针的平面方向；指针在原点附近时返回 null（保留上一次有效方向） */
+      const rawDirectionOf = (pointerPx: { x: number; y: number }) =>
+        planeDirectionOf(pointerPx.x - originPx.x, pointerPx.y - originPx.y, planeSize);
+      /** 预览与落库共用的有效矢量（锁 / 封顶 / 方向回退都在纯函数里） */
+      const resolveAt = (
+        pointerPx: { x: number; y: number },
+        locks: VectorLockState,
+        lastDirection: PlaneDirection | null,
+      ) =>
+        resolveVectorDrag({
+          originPx,
+          pointerPx,
+          size: planeSize,
+          locks,
+          lastDirection,
+        });
+      /** 把当前指针位置同步到预览（未达 2px 阈值时收起预览） */
+      const syncPreview = (committing = false) => {
+        const resolved = resolveAt(session.pointerPx, session.locks, session.lastDirection);
+        if (committing || isVectorDragActive(resolved.lengthPx)) {
+          setVectorVisual({
+            taskId: task.id,
+            origin,
+            pointerPx: session.pointerPx,
+            locks: session.locks,
+            lastDirection: session.lastDirection,
+            committing,
+          });
+        } else {
+          setVectorVisual(null);
+        }
+      };
 
       const schedule = (clientX: number, clientY: number) => {
         session.pointerPx = { x: clientX - rect.left, y: clientY - rect.top };
         if (session.raf) return;
         session.raf = requestAnimationFrame(() => {
           session.raf = 0;
-          if (isVectorDragActive(distanceOf(session.pointerPx))) {
-            setVectorVisual({
-              taskId: task.id,
-              origin,
-              pointerPx: session.pointerPx,
-              committing: false,
-            });
-          } else {
-            setVectorVisual(null);
-          }
+          const direction = rawDirectionOf(session.pointerPx);
+          if (direction) session.lastDirection = direction;
+          syncPreview();
         });
       };
 
@@ -578,25 +613,25 @@ export function QuadrantPlane({
           x: upEvent.clientX - rect.left,
           y: upEvent.clientY - rect.top,
         };
-        const distance = distanceOf(pointerPx);
+        const direction = rawDirectionOf(pointerPx);
+        if (direction) current.lastDirection = direction;
+        // 松手这一刻也走同一个纯函数：预览、锁定、封顶与落库值完全一致
+        const resolved = resolveAt(pointerPx, current.locks, current.lastDirection);
         stopSession();
         suppressClickUntil.current = Date.now() + CLICK_SUPPRESS_MS;
-        if (!isVectorDragActive(distance)) {
-          setVectorVisual(null);
-          return;
-        }
-        const drag = velocityForDrag(
-          pointerPx.x - originPx.x,
-          pointerPx.y - originPx.y,
-          rect.width,
-          rect.height,
-        );
-        if (!(drag.speed > 0)) {
+        if (!isVectorDragActive(resolved.lengthPx) || !(resolved.speed > 0)) {
           setVectorVisual(null);
           return;
         }
         // 先保留预览（线 + 轨迹 + 节点），等 liveQuery 回来再由任务自己的轨迹接管
-        setVectorVisual({ taskId: task.id, origin, pointerPx, committing: true });
+        setVectorVisual({
+          taskId: task.id,
+          origin,
+          pointerPx,
+          locks: current.locks,
+          lastDirection: current.lastDirection,
+          committing: true,
+        });
         const releaseNow = Date.now();
         /*
          * 静止点：锚点用它的显示位置（可能被散开过），保证圆点不跳；
@@ -615,7 +650,7 @@ export function QuadrantPlane({
             };
         const patch = setMotion(
           anchorTask,
-          { velocityX: drag.velocityX, velocityY: drag.velocityY },
+          { velocityX: resolved.velocityX, velocityY: resolved.velocityY },
           releaseNow,
         );
         void onSetMotion(task, patch).finally(() => {
@@ -636,11 +671,31 @@ export function QuadrantPlane({
       };
 
       const onKeyDown = (keyEvent: KeyboardEvent) => {
-        if (keyEvent.key !== "Escape") return;
+        if (keyEvent.key === "Escape") {
+          keyEvent.preventDefault();
+          stopSession();
+          setVectorVisual(null);
+          suppressClickUntil.current = Date.now() + CLICK_SUPPRESS_MS;
+          return;
+        }
+        // M / N 锁长度 / 方向（只持续本次拖动；event.repeat 忽略，大小写都认）
+        const action = vectorLockActionForKey(keyEvent.key, keyEvent.repeat);
+        if (!action) return;
+        const current = vectorSessionRef.current;
+        if (!current) return;
         keyEvent.preventDefault();
-        stopSession();
-        setVectorVisual(null);
-        suppressClickUntil.current = Date.now() + CLICK_SUPPRESS_MS;
+        const direction = rawDirectionOf(current.pointerPx);
+        if (direction) current.lastDirection = direction;
+        const rawDistancePx = Math.hypot(
+          current.pointerPx.x - originPx.x,
+          current.pointerPx.y - originPx.y,
+        );
+        current.locks = toggleVectorLock(current.locks, action, {
+          rawDistancePx,
+          rawDirection: direction,
+          lastDirection: current.lastDirection,
+        });
+        syncPreview();
       };
 
       const onBlur = () => {
@@ -1021,8 +1076,11 @@ export function QuadrantPlane({
           data-vector-readout=""
           data-vector-task={motionScene.vector.taskId}
           data-vector-speed={motionScene.vector.speed.toFixed(4)}
-          data-vector-scale={motionScene.vector.logScale ? "log" : "linear"}
-          data-vector-distance={Math.round(motionScene.vector.distancePx)}
+          data-vector-scale={motionScene.vector.scale}
+          data-vector-distance={Math.round(motionScene.vector.rawDistancePx)}
+          data-vector-length={Math.round(motionScene.vector.lengthPx)}
+          data-vector-length-locked={motionScene.vector.lengthLocked ? "true" : "false"}
+          data-vector-direction-locked={motionScene.vector.directionLocked ? "true" : "false"}
           style={{
             left: motionScene.vector.readout.left,
             top: motionScene.vector.readout.top,
@@ -1032,9 +1090,22 @@ export function QuadrantPlane({
           aria-live="polite"
         >
           <span className="plane-vector-readout-main">{motionScene.vector.speedText}</span>
-          {motionScene.vector.scaleText && (
-            <span className="plane-vector-scale-badge" data-vector-scale-badge="">
-              {motionScene.vector.scaleText}
+          <span className="plane-vector-scale-badge" data-vector-scale-badge="">
+            {motionScene.vector.scaleText}
+          </span>
+          {motionScene.vector.lengthLocked && (
+            <span className="plane-vector-lock-badge" data-vector-lock-badge="length">
+              长度已锁定 (M)
+            </span>
+          )}
+          {motionScene.vector.directionLocked && (
+            <span className="plane-vector-lock-badge" data-vector-lock-badge="direction">
+              方向已锁定 (N)
+            </span>
+          )}
+          {motionScene.vector.lockHint && (
+            <span className="plane-vector-lock-hint" data-vector-lock-hint="">
+              {motionScene.vector.lockHint}
             </span>
           )}
         </div>

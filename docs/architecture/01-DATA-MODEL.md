@@ -120,7 +120,8 @@ velocityStopAt          中止时刻 ms | null；到点后停在计算出的终�
 - 位置是时间函数：`pos(t) = posX/posY + v * (min(t, stopAt) - velocityAt)`，再夹到 0..1；
   统一由 `packages/shared/src/motion.ts` 的 `effectivePosition(task, now)` 计算（纯函数、有单测）。
 - 库里只存锚点与速度，不逐秒写库；拖动运动点、改坐标、移动到其它象限时用 `reanchorAfterDrag` 重设锚点，速度保留。
-- 拖拽尺度：`speedFromDragPx` ≤120px 线性到 0.25/h，超过后对数刻度升到 2/h；时间节点由 `motionMilestones` 按速度从整数档位里挑步长（如 20/40/60 分钟或 12/24/36 小时）。
+- 拖拽尺度（2026-12-16 重做，`speedFromDragPx` / `dragScaleOf`）：按「穿过一个平面需要多久」定义锚点——**2px≈180 天、50px≈7 天、120px≈12 小时、240px≈30 分钟（封顶，最快 2/h）**。0–50px 为指数段（速度随距离指数增长）、50–120px 为线性段、120–240px 为对数段、≥240px 封顶且视觉矢量长度也按 240px 封顶；两两在锚点处连续、全程单调。拖拽生效阈值为 2px（不足视为 Ctrl+点击，取消）。
+- 时间节点由 `motionMilestones` 按速度从整数档位里挑步长（如 20/40/60 分钟或 12/24/36 小时）。
 - 只增字段、不改投影：老任务缺这些字段时按默认值（0 / null）解析，无需 SQL 迁移。
 
 ### 3.3.2 任务编号 `seq`（T-N）
@@ -128,6 +129,14 @@ velocityStopAt          中止时刻 ms | null；到点后停在计算出的终�
 - `tasks.seq` 每个用户独立递增，只增不减；唯一索引 `(user_id, seq) WHERE seq > 0`。
 - 服务端统一分配：REST 新建（`repo/crud.ts`）、同步新建（`sync/engine.ts`）、**命令层新建**（`commands/executor.ts`，覆盖 MCP `create_task`、`triage_inbox`、`add_assignment` 等）三条路径。
 - 客户端新建时 `seq = 0`，同步回包后补上；界面在 `seq > 0` 时显示 `T-N`。
+
+### 3.3.3 标签规范化与手动隐藏 `planeHidden`
+
+- **标签 `tags`**：统一清洗规则在 `packages/shared/src/tags.ts` 的 `normalizeTagList`——去首尾空白、去前导 `#`、丢空标签、去重保序（保留 `C#` 这类内部 `#`）。`TaskSchema.tags` 在解析时做兜底，因此 UI（TagField / 捕获）、MCP、REST、同步任何入口写进来的 `#作业` 都落成 `作业`；TagField 的课程联想也会先剥掉前导 `#`，`#数学` 能正常匹配课程。MCP `search` 同时匹配标题、备注与标签（`#标签` / `标签` 均可）。
+- **`planeHidden`（boolean，默认 false）**：已完成任务手动提前从四象限隐藏。
+  - 平面可见条件：`status !== "done"` 或（未手动隐藏 且 完成未满 24h）；即 `isHiddenFromPlane = done && (planeHidden || finishedAt + 24h <= now)`。
+  - 右栏与详情不受影响，可在工作栏卡片或平面右键菜单「重新显示在平面」；超过 24h 的自动隐藏不可通过该开关恢复。
+  - 任务由 done 改回其它状态时，`task.update` 自动把 `planeHidden` 清为 false（避免下次完成又凭空消失）。
 
 ### 3.4 重复任务：一个系列 + 若干实例
 

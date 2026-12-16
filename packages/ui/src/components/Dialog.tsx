@@ -51,7 +51,16 @@ export function Dialog({
   const panelRef = useRef<HTMLDivElement>(null);
   const reduceMotion = useReducedMotion();
 
-  const close = useCallback(() => onOpenChange(false), [onOpenChange]);
+  /*
+   * onOpenChange / dismissible 放 ref：焦点 effect 只在 open 变化时跑。
+   * 否则父组件每次重渲染（同步、时钟 tick、liveQuery）只要传的是内联回调，
+   * 就会把对话框里的输入焦点抢走（标签/坐标/分诊输入框都会中招）。
+   */
+  const onOpenChangeRef = useRef(onOpenChange);
+  onOpenChangeRef.current = onOpenChange;
+  const dismissibleRef = useRef(dismissible);
+  dismissibleRef.current = dismissible;
+  const close = useCallback(() => onOpenChangeRef.current(false), []);
 
   useEffect(() => {
     if (!open) return;
@@ -63,10 +72,10 @@ export function Dialog({
     (first ?? panel)?.focus({ preventScroll: true });
 
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && dismissible) {
+      if (event.key === "Escape" && dismissibleRef.current) {
         event.preventDefault();
         event.stopPropagation();
-        close();
+        onOpenChangeRef.current(false);
         return;
       }
       if (event.key !== "Tab" || !panel) return;
@@ -99,7 +108,7 @@ export function Dialog({
       document.body.style.overflow = previousOverflow;
       previouslyFocused?.focus?.({ preventScroll: true });
     };
-  }, [open, dismissible, close]);
+  }, [open]);
 
   if (typeof document === "undefined") return null;
 

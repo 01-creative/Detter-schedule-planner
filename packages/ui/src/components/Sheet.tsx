@@ -36,7 +36,19 @@ export function Sheet({
   const titleId = useId();
   const panelRef = useRef<HTMLDivElement>(null);
   const reduceMotion = useReducedMotion();
-  const close = useCallback(() => onOpenChange(false), [onOpenChange]);
+  /*
+   * 回调放进 ref，让下面的焦点 effect 只在「打开/关闭」时跑。
+   *
+   * 为什么：调用方普遍传内联 onOpenChange（如 `onOpenChange={handleOpenChange}`），
+   * 每次重渲染都是新函数。若把它放进 effect 依赖，父组件每渲染一次（平面时钟每秒、
+   * 同步每 15 秒、任何 liveQuery 更新）effect 就会 cleanup 再重跑：
+   * 先 restored 焦点、再把焦点抢到面板第一个按钮——用户正在标签输入框里打字时
+   * 被强行打断，触发的 blur 还会把半截输入当标签提交。
+   * 现在只在 open 变化时聚焦/还原，外部重渲染不再动焦点。
+   */
+  const onOpenChangeRef = useRef(onOpenChange);
+  onOpenChangeRef.current = onOpenChange;
+  const close = useCallback(() => onOpenChangeRef.current(false), []);
 
   useEffect(() => {
     if (!open) return;
@@ -48,7 +60,7 @@ export function Sheet({
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
-        close();
+        onOpenChangeRef.current(false);
         return;
       }
       if (event.key !== "Tab" || !panel) return;
@@ -73,7 +85,7 @@ export function Sheet({
       document.body.style.overflow = previousOverflow;
       previouslyFocused?.focus?.({ preventScroll: true });
     };
-  }, [open, close]);
+  }, [open]);
 
   if (typeof document === "undefined") return null;
 

@@ -1,7 +1,8 @@
 import {
-  DRAG_LINEAR_RADIUS_PX,
+  DRAG_MAX_DISTANCE_PX,
   HOUR_MS,
   describeSpeed,
+  dragScaleOf,
   effectivePosition,
   formatMilestone,
   hasMotion,
@@ -9,6 +10,7 @@ import {
   motionSpeed,
   positionAt,
   velocityForDrag,
+  type DragScale,
   type MotionTask,
   type PlanePoint,
   type Quadrant,
@@ -187,19 +189,26 @@ export function speedReadout(speedPerHour: number): string {
   return `速度 ${formatSpeedValue(speedPerHour)}/h · ${describeSpeed(speedPerHour)}`;
 }
 
-/**
- * 拖拽距离是否已经超过线性段。超过之后速度走对数刻度——
- * 读数旁要标出来，用户才知道「再拖远一点」还能继续加速。
- */
-export function isLogScaleDrag(distancePx: number): boolean {
-  return Number.isFinite(distancePx) && distancePx > DRAG_LINEAR_RADIUS_PX;
+/** 刻度徽标文案（与 data-vector-scale 的 exp/linear/log/capped 一一对应）。 */
+export const VECTOR_SCALE_LABELS: Record<DragScale, string> = {
+  exp: "指数刻度",
+  linear: "线性刻度",
+  log: "对数刻度",
+  capped: "已封顶",
+};
+
+export function dragScaleText(scale: DragScale): string {
+  return VECTOR_SCALE_LABELS[scale];
 }
 
-/** 拖拽距离达到这个值才算一次有效的矢量拖拽；太小视为 Ctrl+点击（取消）。 */
-export const VECTOR_DRAG_MIN_PX = 4;
+/**
+ * 矢量拖拽生效阈值（px）：2px 就能赋一个约 180 天/平面的极慢矢量；
+ * 小于 2px 视为 Ctrl+点击（取消、不写库）。判断对象是「有效长度」（锁长度时为锁定值）。
+ */
+export const VECTOR_DRAG_MIN_PX = 2;
 
-export function isVectorDragActive(distancePx: number): boolean {
-  return Number.isFinite(distancePx) && distancePx >= VECTOR_DRAG_MIN_PX;
+export function isVectorDragActive(lengthPx: number): boolean {
+  return Number.isFinite(lengthPx) && lengthPx >= VECTOR_DRAG_MIN_PX;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -808,32 +817,240 @@ export function layoutMotionLabels(
 /*                          矢量拖拽预览模型（B）                               */
 /* -------------------------------------------------------------------------- */
 
-export const VECTOR_READOUT_WIDTH = 280;
-export const VECTOR_READOUT_HEIGHT = 30;
-export const VECTOR_READOUT_HEIGHT_LOG = 48;
+export const VECTOR_READOUT_WIDTH = 300;
+/** 读数固定预留两行（速度+刻度 / 锁徽标或提示），避免贴边时估算不足被裁 */
+export const VECTOR_READOUT_HEIGHT = 64;
+export const VECTOR_READOUT_MIN_WIDTH = 160;
+
+/* -------------------------------------------------------------------------- */
+/*                     矢量拖拽：M/N 锁定与有效矢量（纯函数）                    */
+/* -------------------------------------------------------------------------- */
+
+/** 平面归一化坐标系里的单位方向（x 向右、y 向下；与 velocity 同向） */
+export interface PlaneDirection {
+  x: number;
+  y: number;
+}
+
+/**
+ * 本次拖拽内的锁状态（只持续这次拖动，松手/Esc/新拖动即清空）。
+ * - lengthPx：M 锁长度时保存的有效长度（px，≤240）；null = 未锁。
+ * - direction：N 锁方向时保存的平面单位方向；`{x:0,y:0}` 表示锁定时没有方向（按 0 处理）；null = 未锁。
+ */
+export interface VectorLockState {
+  lengthPx: number | null;
+  direction: PlaneDirection | null;
+}
+
+export function emptyVectorLocks(): VectorLockState {
+  return { lengthPx: null, direction: null };
+}
+
+/** 小于这个屏幕距离视为「指针在原点」，方向回退到上一次有效方向 */
+export const VECTOR_DIRECTION_EPSILON_PX = 0.5;
+
+/** 屏幕位移 → 平面归一化单位方向（dx/宽, dy/高）；过小 / 尺寸无效返回 null。 */
+export function planeDirectionOf(
+  dxPx: number,
+  dyPx: number,
+  size: PlaneSize,
+): PlaneDirection | null {
+  if (size.width <= 0 || size.height <= 0) return null;
+  if (!Number.isFinite(dxPx) || !Number.isFinite(dyPx)) return null;
+  if (Math.hypot(dxPx, dyPx) < VECTOR_DIRECTION_EPSILON_PX) return null;
+  const nx = dxPx / size.width;
+  const ny = dyPx / size.height;
+  const nlen = Math.hypot(nx, ny);
+  if (nlen < 1e-9) return null;
+  return { x: nx / nlen, y: ny / nlen };
+}
+
+/** 平面归一化方向 → 屏幕单位向量（按当前画布宽高还原方向）。无方向返回 null。 */
+export function screenUnitOf(direction: PlaneDirection | null, size: PlaneSize): PxPoint | null {
+  if (!direction || size.width <= 0 || size.height <= 0) return null;
+  const sx = direction.x * size.width;
+  const sy = direction.y * size.height;
+  const len = Math.hypot(sx, sy);
+  if (!Number.isFinite(len) || len < 1e-9) return null;
+  return { x: sx / len, y: sy / len };
+}
+
+export type VectorLockKeyAction = "length" | "direction";
+
+/**
+ * M/m → 锁长度；N/n → 锁方向；其它键返回 null。
+ * event.repeat 一律忽略：按住不放不会反复切换锁定。
+ */
+export function vectorLockActionForKey(key: string, repeat = false): VectorLockKeyAction | null {
+  if (repeat) return null;
+  switch (key.toLowerCase()) {
+    case "m":
+      return "length";
+    case "n":
+      return "direction";
+    default:
+      return null;
+  }
+}
+
+export interface VectorLockContext {
+  rawDistancePx: number;
+  rawDirection: PlaneDirection | null;
+  lastDirection: PlaneDirection | null;
+}
+
+/**
+ * 按 M/N 切换锁状态（纯函数，返回新对象，不修改入参）。
+ * - 锁长度：保存当前有效长度（= min(当前指针距离, 240)）；再按 M 解锁。
+ * - 锁方向：保存当前有效方向（原始方向 → 上一次有效方向 → {0,0}）；再按 N 解锁。
+ * 两者可同时锁。
+ */
+export function toggleVectorLock(
+  locks: VectorLockState,
+  action: VectorLockKeyAction,
+  context: VectorLockContext,
+): VectorLockState {
+  if (action === "length") {
+    if (locks.lengthPx !== null) return { ...locks, lengthPx: null };
+    const raw = Number.isFinite(context.rawDistancePx) ? context.rawDistancePx : 0;
+    return { ...locks, lengthPx: Math.min(DRAG_MAX_DISTANCE_PX, Math.max(0, raw)) };
+  }
+  if (locks.direction !== null) return { ...locks, direction: null };
+  const locked = context.rawDirection ?? context.lastDirection ?? { x: 0, y: 0 };
+  return { ...locks, direction: { x: locked.x, y: locked.y } };
+}
+
+export interface ResolveVectorDragInput {
+  originPx: PxPoint;
+  pointerPx: PxPoint;
+  size: PlaneSize;
+  locks?: VectorLockState | null;
+  lastDirection?: PlaneDirection | null;
+}
+
+export interface ResolvedVectorDrag {
+  /** 鼠标原始位移（未锁、未封顶），调试 / data-vector-distance 用 */
+  rawDxPx: number;
+  rawDyPx: number;
+  rawDistancePx: number;
+  rawDirection: PlaneDirection | null;
+  /** 下一次拖动做方向回退用：有原始方向就更新，否则沿用上一次 */
+  nextLastDirection: PlaneDirection | null;
+  /** 有效方向（锁定方向 / 原始方向 / 上一次有效方向；无方向为 null） */
+  direction: PlaneDirection | null;
+  /** 有效屏幕位移（长度已按 240px 封顶、按锁与方向还原） */
+  dxPx: number;
+  dyPx: number;
+  /** 有效长度（px，≤240）：刻度、速度、箭头长度都由它决定 */
+  lengthPx: number;
+  capped: boolean;
+  scale: DragScale;
+  velocityX: number;
+  velocityY: number;
+  speed: number;
+  lengthLocked: boolean;
+  directionLocked: boolean;
+  locks: VectorLockState;
+}
+
+/**
+ * 「原始指针 + 锁状态 → 有效矢量」的唯一入口：
+ * 预览（buildVectorDragModel）与落库（QuadrantPlane 松手）都走这里，保证所见即所存。
+ *
+ * 规则：
+ * - 无锁：长度 = min(指针距离, 240)、方向 = 指针方向（指针回到原点时退回上一次有效方向，长度 0）。
+ * - 锁长度（M）：长度 = 锁定值；方向仍跟指针（指针在原点时用上一次有效方向）。
+ * - 锁方向（N）：方向 = 锁定方向；长度仍跟指针距离（≤240）。
+ * - 双锁：长度、方向都固定，鼠标移动不再改变矢量。
+ * - 无方向（从未移动过且没锁到方向）：矢量视为 0。
+ */
+export function resolveVectorDrag(input: ResolveVectorDragInput): ResolvedVectorDrag {
+  const size = input.size;
+  const locks = input.locks ?? emptyVectorLocks();
+  const rawDxPx = input.pointerPx.x - input.originPx.x;
+  const rawDyPx = input.pointerPx.y - input.originPx.y;
+  const rawDistancePx = Math.hypot(rawDxPx, rawDyPx);
+  const rawDirection = planeDirectionOf(rawDxPx, rawDyPx, size);
+  const nextLastDirection = rawDirection ?? input.lastDirection ?? null;
+
+  let direction: PlaneDirection | null;
+  if (locks.direction !== null) {
+    // {0,0} = 锁定时没有方向：按「无方向视为 0」处理
+    direction = locks.direction.x === 0 && locks.direction.y === 0 ? null : locks.direction;
+  } else {
+    direction = rawDirection ?? input.lastDirection ?? null;
+  }
+
+  const rawLength = locks.lengthPx !== null ? locks.lengthPx : rawDistancePx;
+  let lengthPx = Math.min(
+    DRAG_MAX_DISTANCE_PX,
+    Math.max(0, Number.isFinite(rawLength) ? rawLength : 0),
+  );
+  const unit = direction ? screenUnitOf(direction, size) : null;
+  if (!unit) lengthPx = 0;
+  const dxPx = unit ? unit.x * lengthPx : 0;
+  const dyPx = unit ? unit.y * lengthPx : 0;
+  const velocity = velocityForDrag(dxPx, dyPx, size.width, size.height);
+  const scale = dragScaleOf(lengthPx);
+
+  return {
+    rawDxPx,
+    rawDyPx,
+    rawDistancePx,
+    rawDirection,
+    nextLastDirection,
+    direction,
+    dxPx,
+    dyPx,
+    lengthPx,
+    capped: scale === "capped",
+    scale,
+    velocityX: velocity.velocityX,
+    velocityY: velocity.velocityY,
+    speed: velocity.speed,
+    lengthLocked: locks.lengthPx !== null,
+    directionLocked: locks.direction !== null,
+    locks,
+  };
+}
 
 export interface VectorDragModel {
   taskId: string;
   origin: PlanePoint;
   originPx: PxPoint;
   pointerPx: PxPoint;
-  /** 画线用的终点（夹在平面内；速度仍按真实拖拽距离算） */
-  endPx: PxPoint;
+  /** 原始指针位移 / 距离（data-vector-distance 用） */
+  rawDxPx: number;
+  rawDyPx: number;
+  rawDistancePx: number;
+  /** 有效屏幕位移（锁 / 封顶之后） */
   dxPx: number;
   dyPx: number;
-  distancePx: number;
+  /** 有效长度（px，≤240；刻度与速度都看它） */
+  lengthPx: number;
+  /** 画线用的终点：有效位移的终点再夹在平面内（靠边时箭头不出画布） */
+  endPx: PxPoint;
+  direction: PlaneDirection | null;
+  lastDirection: PlaneDirection | null;
+  rawDirection: PlaneDirection | null;
   velocityX: number;
   velocityY: number;
   speed: number;
-  logScale: boolean;
-  /** 进入对数段时显示「对数刻度」，线性段为 null */
-  scaleText: string | null;
-  /** 「速度 0.42/h · 约 2.4 小时穿过平面」 */
+  scale: DragScale;
+  /** 指数刻度 / 线性刻度 / 对数刻度 / 已封顶 */
+  scaleText: string;
+  capped: boolean;
+  lengthLocked: boolean;
+  directionLocked: boolean;
+  locks: VectorLockState;
+  /** 未完全锁定时提示还差哪个键；双锁为 null */
+  lockHint: string | null;
+  /** 「速度 0.0002/h · 约 180 天穿过平面」 */
   speedText: string;
   readout: { left: number; top: number; width: number; height: number };
   lineD: string;
   arrow: PxPoint[] | null;
-  /** 锚定在起点、按预览速度外推的轨迹（含节点；已夹在平面内） */
+  /** 锚定在起点、按预览有效速度外推的轨迹（含节点；已夹在平面内） */
   trajectory: MotionTrajectoryView | null;
 }
 
@@ -860,37 +1077,51 @@ export interface VectorDragModelInput {
   pointerPx: PxPoint;
   size: PlaneSize;
   now: number;
+  /** M/N 锁状态（本次拖动） */
+  locks?: VectorLockState | null;
+  /** 上一次有效方向：指针回到原点时做方向回退 */
+  lastDirection?: PlaneDirection | null;
 }
 
 /**
- * 矢量拖拽中的全部派生量：方向/大小（线性 + 对数）、读数文案、预览轨迹。
- * 起点固定在按下时圆点的显示位置；方向与大小按真实指针位置算，画线/读数夹在平面内。
+ * 矢量拖拽中的全部派生量：有效矢量（指数/线性/对数/封顶 + M/N 锁）、读数文案、预览轨迹。
+ * 起点固定在按下时圆点的显示位置；有效矢量统一由 resolveVectorDrag 计算。
  */
 export function buildVectorDragModel(input: VectorDragModelInput): VectorDragModel {
   const { taskId, origin, pointerPx, size, now } = input;
   const originPx = { x: origin.x * size.width, y: origin.y * size.height };
-  const dxPx = pointerPx.x - originPx.x;
-  const dyPx = pointerPx.y - originPx.y;
-  const distancePx = Math.hypot(dxPx, dyPx);
-  const drag = velocityForDrag(dxPx, dyPx, size.width, size.height);
-  const endPx = clampPx({ x: originPx.x + dxPx, y: originPx.y + dyPx }, size, MOTION_CLAMP_PX);
-  const logScale = isLogScaleDrag(distancePx);
-  const readoutWidth = Math.min(VECTOR_READOUT_WIDTH, Math.max(140, size.width - 16));
-  const readoutHeight = logScale ? VECTOR_READOUT_HEIGHT_LOG : VECTOR_READOUT_HEIGHT;
+  const resolved = resolveVectorDrag({
+    originPx,
+    pointerPx,
+    size,
+    locks: input.locks,
+    lastDirection: input.lastDirection,
+  });
+  // 画线/箭头按有效位移走；终点再夹在平面内，避免靠边时画到画布外
+  const endPx = clampPx(
+    { x: originPx.x + resolved.dxPx, y: originPx.y + resolved.dyPx },
+    size,
+    MOTION_CLAMP_PX,
+  );
+  const readoutWidth = Math.min(
+    VECTOR_READOUT_WIDTH,
+    Math.max(VECTOR_READOUT_MIN_WIDTH, size.width - 16),
+  );
+  const readoutHeight = VECTOR_READOUT_HEIGHT;
   const readoutPosition = placeVectorReadout(endPx, size, {
     width: readoutWidth,
     height: readoutHeight,
   });
-  const points: PxPoint[] = distancePx < 0.5 ? [originPx] : [originPx, endPx];
+  const points: PxPoint[] = resolved.lengthPx < 0.5 ? [originPx] : [originPx, endPx];
   const trajectory =
-    drag.speed > 0
+    resolved.speed > 0
       ? buildMotionTrajectory(
           {
             id: taskId,
             posX: origin.x,
             posY: origin.y,
-            velocityX: drag.velocityX,
-            velocityY: drag.velocityY,
+            velocityX: resolved.velocityX,
+            velocityY: resolved.velocityY,
             velocityAt: now,
             velocityStopAt: null,
           },
@@ -899,22 +1130,41 @@ export function buildVectorDragModel(input: VectorDragModelInput): VectorDragMod
           { labelMode: "all" },
         )
       : null;
+  const lockHint =
+    resolved.lengthLocked && resolved.directionLocked
+      ? null
+      : resolved.lengthLocked
+        ? "N 锁方向"
+        : resolved.directionLocked
+          ? "M 锁长度"
+          : "M 锁长度 · N 锁方向";
 
   return {
     taskId,
     origin,
     originPx,
     pointerPx,
+    rawDxPx: resolved.rawDxPx,
+    rawDyPx: resolved.rawDyPx,
+    rawDistancePx: resolved.rawDistancePx,
+    dxPx: resolved.dxPx,
+    dyPx: resolved.dyPx,
+    lengthPx: resolved.lengthPx,
     endPx,
-    dxPx,
-    dyPx,
-    distancePx,
-    velocityX: drag.velocityX,
-    velocityY: drag.velocityY,
-    speed: drag.speed,
-    logScale,
-    scaleText: logScale ? "对数刻度" : null,
-    speedText: speedReadout(drag.speed),
+    direction: resolved.direction,
+    lastDirection: resolved.nextLastDirection,
+    rawDirection: resolved.rawDirection,
+    velocityX: resolved.velocityX,
+    velocityY: resolved.velocityY,
+    speed: resolved.speed,
+    scale: resolved.scale,
+    scaleText: dragScaleText(resolved.scale),
+    capped: resolved.capped,
+    lengthLocked: resolved.lengthLocked,
+    directionLocked: resolved.directionLocked,
+    locks: resolved.locks,
+    lockHint,
+    speedText: speedReadout(resolved.speed),
     readout: { ...readoutPosition, width: readoutWidth, height: readoutHeight },
     lineD: pathFromPoints(points),
     arrow: arrowForPoints(points),
@@ -930,6 +1180,10 @@ export interface VectorDragInput {
   taskId: string;
   origin: PlanePoint;
   pointerPx: PxPoint;
+  /** M/N 锁状态（本次拖动） */
+  locks?: VectorLockState | null;
+  /** 上一次有效方向（指针回到原点时的方向回退） */
+  lastDirection?: PlaneDirection | null;
 }
 
 export interface PlaneMotionSceneInput {
@@ -990,7 +1244,9 @@ function stopLabelItem(marker: MotionStopMarkerView, tone: MotionTone): MotionLa
  * 可见规则：
  * - 选中且仍在运动的点：轨迹 + 全部节点标签（不需要按 Shift）；
  * - 按住 Shift：所有仍在运动的点都显示轨迹，未选中的点线更淡、只标首尾节点；
- * - 有中止点的任务：始终显示停止标记（不依赖选中 / Shift）；
+ * - **中止点只在该任务的预测轨迹正在显示时显示**（规则与轨迹完全一致）：
+ *   选中且仍在运动、或按住 Shift 且仍在运动才显示；未选中且未按 Shift 不显示；
+ *   已到达中止时刻（不再 active）不显示；详情面板仍会显示中止点信息；
  * - 被拖动 / 坐标预览 / 矢量预览占用的任务：旧轨迹与旧停止标记暂时隐藏。
  */
 export function buildPlaneMotionScene(input: PlaneMotionSceneInput): PlaneMotionScene {
@@ -1024,9 +1280,15 @@ export function buildPlaneMotionScene(input: PlaneMotionSceneInput): PlaneMotion
     if (selectedTrajectory) trajectories.push(selectedTrajectory);
   }
 
+  /*
+   * 中止点跟着「正在显示的轨迹」走：只有轨迹真的画出来了（选中 / Shift 全量，
+   * 且此刻仍在运动、未被拖动/预览抑制），才显示它的停止标记与标签。
+   * 用已产出的 trajectories 判断，保证两者规则不会各写一份而漂移。
+   */
+  const displayedTaskIds = new Set(trajectories.map((trajectory) => trajectory.taskId));
   const stopMarkers: MotionStopMarkerView[] = [];
   for (const task of tasks) {
-    if (hidden(task.id)) continue;
+    if (!displayedTaskIds.has(task.id)) continue;
     const marker = buildStopMarker(task, now, size);
     if (marker) stopMarkers.push(marker);
   }
@@ -1039,6 +1301,8 @@ export function buildPlaneMotionScene(input: PlaneMotionSceneInput): PlaneMotion
       pointerPx: vectorPreview.pointerPx,
       size,
       now,
+      locks: vectorPreview.locks,
+      lastDirection: vectorPreview.lastDirection,
     });
   }
 

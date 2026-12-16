@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { normalizeTagList } from "./tags.ts";
 
 /**
  * Detter 领域模型（唯一事实来源）。
@@ -191,7 +192,14 @@ export const TaskSchema = z.object({
   remindedAt: z.array(z.number().int()).default([]),
   location: z.string().default(""),
   url: z.string().default(""),
-  tags: z.array(z.string()).default([]),
+  /**
+   * 标签（不带前导 #）。归一化在 schema 层统一做：任何入口（UI / MCP / 同步 / REST）
+   * 写进来的 `#作业` 都会落成 `作业`，避免出现「##作业」与按标签搜索失配。
+   */
+  tags: z
+    .array(z.string())
+    .default([])
+    .transform((tags) => normalizeTagList(tags)),
   estimateMin: z.number().int().min(0).nullable().default(null),
   actualMin: z.number().int().min(0).default(0),
   /** 重复系列：父任务 ID（该系列的第一条） */
@@ -204,6 +212,13 @@ export const TaskSchema = z.object({
   source: TaskSourceSchema.default("manual"),
   completedAt: z.number().int().nullable().default(null),
   pinned: z.boolean().default(false),
+  /**
+   * 手动从四象限平面隐藏（提前隐藏已完成项）。
+   *
+   * 与「完成满 24 小时自动隐藏」叠加：右栏与详情仍显示，随时可重新显示；
+   * 只在任务被手动隐藏时置 true，自动隐藏不写这个字段。
+   */
+  planeHidden: z.boolean().default(false),
   sortIndex: z.number().default(0),
 });
 export type Task = z.infer<typeof TaskSchema>;

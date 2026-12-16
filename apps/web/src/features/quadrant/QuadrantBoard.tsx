@@ -470,6 +470,7 @@ export function QuadrantBoard() {
       task,
       goals,
       quadrant: effectiveQuadrantOf(task, now),
+      now,
     });
   }, [menu, tasksById, goals, now]);
 
@@ -554,6 +555,33 @@ export function QuadrantBoard() {
         void toggleTaskDone(task);
         return;
       }
+      if (key === "toggle-plane-hidden") {
+        /*
+         * 已完成任务手动从平面隐藏 / 恢复：只改 planeHidden 一个字段。
+         * 隐藏成功且当前选中的正是它时清掉选中，避免出现「看不见的选中态」。
+         * 任务未完成时命令层会自动清掉这个标记；这里只对菜单给出的 done 任务生效。
+         */
+        const nextHidden = !task.planeHidden;
+        void patchTask(task, { planeHidden: nextHidden })
+          .then(() => {
+            if (nextHidden && selectedId === task.id) setSelectedId(null);
+            toast({
+              title: nextHidden ? "已从平面隐藏" : "已重新显示在平面",
+              description: nextHidden
+                ? "右栏仍保留这张卡，可随时重新显示"
+                : "点已回到平面（位置按当前时刻）",
+              tone: "success",
+            });
+          })
+          .catch(() => {
+            toast({
+              title: nextHidden ? "隐藏失败" : "恢复失败",
+              description: "请刷新后再试",
+              tone: "danger",
+            });
+          });
+        return;
+      }
       if (key.startsWith("move:")) {
         const quadrant = Number(key.slice(5));
         if (quadrant === 1 || quadrant === 2 || quadrant === 3 || quadrant === 4) {
@@ -601,6 +629,7 @@ export function QuadrantBoard() {
       handleMoveTo,
       menu,
       openInline,
+      selectedId,
       tasksById,
       toast,
     ],
@@ -829,7 +858,7 @@ export function QuadrantBoard() {
           {/* 运动矢量是桌面指针交互（Ctrl 拖 / Shift / 右键），窄屏不往提示条里塞 */}
           <span className="hidden sm:contents">
             <span aria-hidden="true">·</span>
-            <span className="text-ink-500">Ctrl 拖圆点 = 设运动矢量</span>
+            <span className="text-ink-500">Ctrl 拖圆点 = 设运动矢量（M 锁长度 / N 锁方向）</span>
             <span aria-hidden="true">·</span>
             <span>Shift 看全部</span>
             <span aria-hidden="true">·</span>

@@ -941,6 +941,27 @@
     white-space: nowrap;
   }
 
+  /* M/N 锁定徽标：强调「这次拖动已被固定」，与刻度徽标区分色 */
+  .plane-vector-lock-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background-color: var(--warning-soft);
+    color: var(--warning-ink);
+    font-size: 10px;
+    line-height: 14px;
+    font-weight: 550;
+    white-space: nowrap;
+  }
+
+  .plane-vector-lock-hint {
+    color: var(--ink-300);
+    font-size: 10px;
+    line-height: 14px;
+    white-space: nowrap;
+  }
+
   .plane-hover-card-motion {
     margin-top: 3px;
     padding-top: 3px;

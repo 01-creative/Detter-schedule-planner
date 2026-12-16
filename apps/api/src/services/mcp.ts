@@ -21,12 +21,7 @@ import type { Db } from "../db/types";
 import { ApiError } from "../lib/errors";
 import { uuidv7 } from "../lib/ids";
 import { hasScope } from "../auth/middleware";
-import {
-  createEntity,
-  listPayloads,
-  readPayload,
-  updateEntity,
-} from "../repo/crud";
+import { createEntity, listPayloads, readPayload, updateEntity } from "../repo/crud";
 import { createdEntity, executeCommand as runCommand, findRow } from "../commands/executor";
 import {
   coursePlan,
@@ -272,14 +267,16 @@ function summarizeArgs(args: JsonObject): JsonObject {
   const summary: JsonObject = {};
   for (const [key, value] of Object.entries(args)) {
     if (typeof value === "string") {
-      summary[key] = value.length > AUDIT_STRING_MAX ? `${value.slice(0, AUDIT_STRING_MAX)}…` : value;
+      summary[key] =
+        value.length > AUDIT_STRING_MAX ? `${value.slice(0, AUDIT_STRING_MAX)}…` : value;
     } else if (typeof value === "number" || typeof value === "boolean" || value === null) {
       summary[key] = value;
     } else if (Array.isArray(value)) {
       summary[key] = value.slice(0, 10);
     } else if (typeof value === "object") {
       const text = JSON.stringify(value);
-      summary[key] = text.length > AUDIT_STRING_MAX * 2 ? `${text.slice(0, AUDIT_STRING_MAX * 2)}…` : text;
+      summary[key] =
+        text.length > AUDIT_STRING_MAX * 2 ? `${text.slice(0, AUDIT_STRING_MAX * 2)}…` : text;
     }
   }
   return summary;
@@ -430,7 +427,8 @@ async function handleCompleteTask(ctx: McpCallContext, args: JsonObject): Promis
   const id = await resolveTaskRef(ctx, requireStringArg(args, "id", 200));
   const result = await runCommand(commandContext(ctx), "task.complete", { id });
   // 已经完成时命令不写库（幂等），这里补读一次当前版本
-  const task = findRow(result, "task")?.payload ?? (await readPayload(ctx.db, "task", ctx.userId, id));
+  const task =
+    findRow(result, "task")?.payload ?? (await readPayload(ctx.db, "task", ctx.userId, id));
   if (!task) throw ApiError.notFound("任务不存在");
   return { data: task, audit: { entity: "task", entityId: id } };
 }
@@ -465,7 +463,13 @@ async function handleCreateGoal(ctx: McpCallContext, args: JsonObject): Promise<
   const input: JsonObject = { title, deviceId: "" };
   const kind = optionalEnumArg(args, "kind", GOAL_KINDS);
   if (kind) input.kind = kind;
-  const horizon = optionalEnumArg(args, "horizon", ["none", "week", "month", "quarter", "year"] as const);
+  const horizon = optionalEnumArg(args, "horizon", [
+    "none",
+    "week",
+    "month",
+    "quarter",
+    "year",
+  ] as const);
   if (horizon) input.horizon = horizon;
   const rrule = optionalStringArg(args, "rrule", 500);
   if (rrule !== undefined) input.rrule = rrule;
@@ -490,7 +494,13 @@ async function handleUpdateGoal(ctx: McpCallContext, args: JsonObject): Promise<
   if (description !== undefined) patch.description = description;
   const status = optionalEnumArg(args, "status", GOAL_STATUSES);
   if (status) patch.status = status;
-  const horizon = optionalEnumArg(args, "horizon", ["none", "week", "month", "quarter", "year"] as const);
+  const horizon = optionalEnumArg(args, "horizon", [
+    "none",
+    "week",
+    "month",
+    "quarter",
+    "year",
+  ] as const);
   if (horizon) patch.horizon = horizon;
   const rrule = optionalStringArg(args, "rrule", 500);
   if (rrule !== undefined) patch.rrule = rrule;
@@ -723,7 +733,8 @@ async function handleGetAgenda(ctx: McpCallContext, args: JsonObject): Promise<T
 }
 
 async function handleGetContextPack(ctx: McpCallContext, args: JsonObject): Promise<ToolOutcome> {
-  const range = optionalEnumArg(args, "range", ["today", "week", "month", "quarter"] as const) ?? "week";
+  const range =
+    optionalEnumArg(args, "range", ["today", "week", "month", "quarter"] as const) ?? "week";
   const pack = await buildContextPack(ctx.db, ctx.userId, { range, now: ctx.now });
   return { data: pack };
 }
@@ -740,14 +751,18 @@ async function handleSearch(ctx: McpCallContext, args: JsonObject): Promise<Tool
   const q = requireStringArg(args, "q", 200);
   const limit = optionalIntArg(args, "limit", 1, 50) ?? 20;
   const pattern = `%${escapeLike(q)}%`;
+  // 标签也是用户会搜的东西：「#数学」和「数学」都应命中同一个标签
+  const tagNeedle = q.trim().replace(/^#+/, "");
+  const tagPattern = `%${escapeLike(tagNeedle.length > 0 ? tagNeedle : q)}%`;
 
   const taskRows = await ctx.db.all<{ payload: string }>(
     `SELECT payload FROM tasks
       WHERE user_id = ? AND deleted_at IS NULL
         AND (json_extract(payload, '$.title') LIKE ? ESCAPE '\\'
-          OR json_extract(payload, '$.notes') LIKE ? ESCAPE '\\')
+          OR json_extract(payload, '$.notes') LIKE ? ESCAPE '\\'
+          OR json_extract(payload, '$.tags') LIKE ? ESCAPE '\\')
       ORDER BY updated_at DESC LIMIT ?`,
-    [ctx.userId, pattern, pattern, limit],
+    [ctx.userId, pattern, pattern, tagPattern, limit],
   );
   const goalRows = await ctx.db.all<{ payload: string }>(
     `SELECT payload FROM goals
@@ -797,16 +812,24 @@ function toDayKeyOrThrow(raw: string, field: string): string {
 function courseRefArgs(args: JsonObject): { courseId?: string; courseName?: string } {
   const courseId = optionalStringArg(args, "courseId", 200) ?? undefined;
   const courseName =
-    optionalStringArg(args, "course", 200) ?? optionalStringArg(args, "courseName", 200) ?? undefined;
+    optionalStringArg(args, "course", 200) ??
+    optionalStringArg(args, "courseName", 200) ??
+    undefined;
   if (!courseId && !courseName) throw invalidParams("需要提供 courseId 或课程名（course）");
   return { courseId, courseName };
 }
 
 /** 更新类工具只认已存在的课程：找不到就报 not_found，不静默新建。 */
-async function resolveExistingCourse(ctx: McpCallContext, args: JsonObject): Promise<{ id: string; name: string }> {
-  const courseId = optionalStringArg(args, "courseId", 200) ?? optionalStringArg(args, "id", 200) ?? undefined;
+async function resolveExistingCourse(
+  ctx: McpCallContext,
+  args: JsonObject,
+): Promise<{ id: string; name: string }> {
+  const courseId =
+    optionalStringArg(args, "courseId", 200) ?? optionalStringArg(args, "id", 200) ?? undefined;
   const courseName =
-    optionalStringArg(args, "course", 200) ?? optionalStringArg(args, "courseName", 200) ?? undefined;
+    optionalStringArg(args, "course", 200) ??
+    optionalStringArg(args, "courseName", 200) ??
+    undefined;
   if (!courseId && !courseName) throw invalidParams("需要提供 courseId 或课程名（course）");
   if (courseId) {
     const payload = await readPayload(ctx.db, "course", ctx.userId, courseId);
@@ -858,7 +881,11 @@ async function handleCreateCourse(ctx: McpCallContext, args: JsonObject): Promis
     input.semesterStart = toDayKeyOrThrow(semesterStart, "semesterStart");
   }
 
-  const course = await createEntity(ctx.db, "course", ctx.userId, { input, deviceId: "", now: ctx.now });
+  const course = await createEntity(ctx.db, "course", ctx.userId, {
+    input,
+    deviceId: "",
+    now: ctx.now,
+  });
   return {
     data: course,
     audit: { entity: "course", entityId: asRecordId(course), extra: { name } },
@@ -890,7 +917,8 @@ async function handleUpdateCourse(ctx: McpCallContext, args: JsonObject): Promis
   if (archived !== undefined) patch.archived = archived;
   const semesterStart = optionalStringArg(args, "semesterStart", 40);
   if (semesterStart !== undefined) {
-    patch.semesterStart = semesterStart === null ? null : toDayKeyOrThrow(semesterStart, "semesterStart");
+    patch.semesterStart =
+      semesterStart === null ? null : toDayKeyOrThrow(semesterStart, "semesterStart");
   }
 
   if (Object.keys(patch).length === 0) {
@@ -986,7 +1014,8 @@ async function handleAddAssignment(ctx: McpCallContext, args: JsonObject): Promi
   }
   if (weekNo === undefined) {
     const current = courseWeekNo(semesterStart, ctx.now);
-    if (current === null) throw invalidParams("无法判断第几周：请提供 weekNo，或先用 set_semester_start 设置学期起点");
+    if (current === null)
+      throw invalidParams("无法判断第几周：请提供 weekNo，或先用 set_semester_start 设置学期起点");
     weekNo = current;
   }
 
@@ -1022,12 +1051,17 @@ async function handleGetCoursePlan(ctx: McpCallContext, args: JsonObject): Promi
 
 async function handleSetSemesterStart(ctx: McpCallContext, args: JsonObject): Promise<ToolOutcome> {
   const raw = requireStringArg(args, "date", 40);
-  const hasCourse = hasArg(args, "courseId") || hasArg(args, "course") || hasArg(args, "courseName");
+  const hasCourse =
+    hasArg(args, "courseId") || hasArg(args, "course") || hasArg(args, "courseName");
   const course = hasCourse ? await resolveExistingCourse(ctx, args) : null;
   const result = await setSemesterStart(courseServiceContext(ctx), raw, course ?? undefined);
   return {
     data: { ...result, course: course ? { id: course.id, name: course.name } : null },
-    audit: { entity: "course", entityId: course?.id ?? null, extra: { date: result.semesterStart } },
+    audit: {
+      entity: "course",
+      entityId: course?.id ?? null,
+      extra: { date: result.semesterStart },
+    },
   };
 }
 
@@ -1098,7 +1132,7 @@ export const MCP_TOOL_DEFS: McpToolDef[] = [
         endAt: num("结束时间，毫秒时间戳"),
         dueAt: num("截止时间，毫秒时间戳"),
         goalId: str("关联的目标 ID"),
-        tags: strArray("标签，如 [\"作业\",\"高数\"]"),
+        tags: strArray('标签，如 ["作业","高数"]'),
         notes: str("备注"),
         kind: oneOf(TASK_KINDS, "task=待办，event=日程事件"),
         estimateMin: int("预计耗时（分钟）", 0, 100_000),
@@ -1255,7 +1289,10 @@ export const MCP_TOOL_DEFS: McpToolDef[] = [
     name: "set_key_result",
     description: "更新关键结果（KR）的当前值，进度由服务端按 startValue/targetValue 计算。",
     write: true,
-    inputSchema: schema({ krId: str("关键结果 ID"), currentValue: num("新的当前值") }, ["krId", "currentValue"]),
+    inputSchema: schema({ krId: str("关键结果 ID"), currentValue: num("新的当前值") }, [
+      "krId",
+      "currentValue",
+    ]),
     run: handleSetKeyResult,
   },
   {
@@ -1348,7 +1385,8 @@ export const MCP_TOOL_DEFS: McpToolDef[] = [
   },
   {
     name: "update_course",
-    description: "修改课程。用 courseId 或 course（课程名）指定，只传要改的字段；archived=true 可归档。",
+    description:
+      "修改课程。用 courseId 或 course（课程名）指定，只传要改的字段；archived=true 可归档。",
     write: true,
     inputSchema: schema({
       courseId: str("课程 ID（与 course 二选一）"),
@@ -1370,15 +1408,21 @@ export const MCP_TOOL_DEFS: McpToolDef[] = [
     name: "add_assessment",
     description:
       "给课程添加一个考核项并自动生成一条带截止时间的 Task（标题形如「[英语] 大作业」），因此会出现在日历、四象限与提醒里。课程不存在时按课程名自动创建。" +
-      "weight 可以传 30 或 \"30%\"；date 可以传 2026-12-01 或 ISO 时间戳（只写日期时按当天 23:59 处理）。",
+      'weight 可以传 30 或 "30%"；date 可以传 2026-12-01 或 ISO 时间戳（只写日期时按当天 23:59 处理）。',
     write: true,
     inputSchema: schema(
       {
         courseId: str("课程 ID（与 course 二选一）"),
         course: str("课程名（与 courseId 二选一；不存在会自动创建）"),
         title: str("考核项名称，如「大作业」「期中考试」"),
-        kind: oneOf(ASSESSMENT_KINDS, "类型：homework=作业，project=大作业，exam=考试，quiz=小测，attendance=考勤，other=其他"),
-        weight: { type: ["number", "string"], description: "占总评百分比，接受 30 / \"30%\" / \"30分\"" },
+        kind: oneOf(
+          ASSESSMENT_KINDS,
+          "类型：homework=作业，project=大作业，exam=考试，quiz=小测，attendance=考勤，other=其他",
+        ),
+        weight: {
+          type: ["number", "string"],
+          description: '占总评百分比，接受 30 / "30%" / "30分"',
+        },
         date: {
           type: ["string", "number"],
           description: "截止日期：2026-12-01 或 ISO 时间戳；只写日期时按当天 23:59 处理",
@@ -1443,7 +1487,11 @@ export const MCP_TOOL_DEFS: McpToolDef[] = [
 const TOOL_MAP = new Map<string, McpToolDef>(MCP_TOOL_DEFS.map((def) => [def.name, def]));
 
 /** MCP 协议只认识 name / description / inputSchema，`write` 是我们的内部字段。 */
-export function listMcpTools(): Array<{ name: string; description: string; inputSchema: ToolInputSchema }> {
+export function listMcpTools(): Array<{
+  name: string;
+  description: string;
+  inputSchema: ToolInputSchema;
+}> {
   return MCP_TOOL_DEFS.map((def) => ({
     name: def.name,
     description: def.description,

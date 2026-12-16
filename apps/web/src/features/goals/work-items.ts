@@ -38,21 +38,48 @@ export function finishedAtOf(
   return null;
 }
 
+/** 平面可见性相关的任务字段（planeHidden 可缺省，老对象也安全） */
+type PlaneVisibilityFields = Pick<Task, "status" | "completedAt" | "updatedAt"> & {
+  planeHidden?: boolean | null;
+};
+
 /**
  * 是否应该从四象限平面隐藏。
  *
- * 只有「已完成」才隐藏（用户只说完成）；已放弃的点保留在原位（淡显），
- * 以免有人把任务拖到「不做」之后找不到它做过的痕迹。
- * 完成不足 24 小时的仍然显示，给用户一点反悔与回看的时间。
+ * 用户第二轮：「已经完成的节点可以手动提前隐藏。」
+ * 只有「已完成」才可能隐藏（已放弃的点保留在原位淡显，未完成永远强制显示）：
+ * - 手动隐藏：`planeHidden === true`（完成不到 24h 也能立刻从平面消失，右栏仍保留）；
+ * - 自动隐藏：完成满 24h（`DONE_PLANE_TTL_MS`）；
+ * 两者满足其一即隐藏。未完成的任务即使残留 `planeHidden=true` 也强制显示。
  */
-export function isHiddenFromPlane(
-  task: Pick<Task, "status" | "completedAt" | "updatedAt">,
-  now: number = Date.now(),
-): boolean {
+export function isHiddenFromPlane(task: PlaneVisibilityFields, now: number = Date.now()): boolean {
   if (task.status !== "done") return false;
+  if (task.planeHidden === true) return true;
   const at = finishedAtOf(task);
   if (at === null) return false;
   return now - at >= DONE_PLANE_TTL_MS;
+}
+
+export type PlaneVisibilityAction = "hide" | "restore" | null;
+
+/**
+ * 已完成任务在「平面可见性」上还能做什么（菜单用）：
+ * - 当前在平面上（未隐藏）→ "hide"（从平面隐藏）
+ * - 手动隐藏且仍在 24h 窗口内 → "restore"（重新显示在平面）
+ * - 已满 24h 自动隐藏 / 手动隐藏后也满 24h → null（时间到了，恢复也不会显示，不给假入口）
+ * - 未完成 / 已放弃 → null
+ */
+export function planeVisibilityAction(
+  task: PlaneVisibilityFields,
+  now: number = Date.now(),
+): PlaneVisibilityAction {
+  if (task.status !== "done") return null;
+  if (!isHiddenFromPlane(task, now)) return "hide";
+  // 手动隐藏才谈恢复；自动隐藏（满 24h）不给恢复项
+  if (task.planeHidden !== true) return null;
+  const at = finishedAtOf(task);
+  if (at === null) return "restore";
+  return now - at < DONE_PLANE_TTL_MS ? "restore" : null;
 }
 
 export function sortWorkItems(tasks: readonly Task[]): Task[] {

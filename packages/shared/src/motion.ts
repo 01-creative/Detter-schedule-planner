@@ -16,33 +16,86 @@
 export const HOUR_MS = 60 * 60 * 1000;
 
 /* -------------------------------------------------------------------------- */
-/*                            拖拽距离 → 速度（线性 + 对数）                     */
+/*                 拖拽距离 → 速度（指数 → 线性 → 对数 → 封顶）                   */
 /* -------------------------------------------------------------------------- */
 
-/** 线性段的半径（像素）：这一段里拖得越远越快。 */
-export const DRAG_LINEAR_RADIUS_PX = 120;
-/** 拖到线性段边缘时的速度（平面/小时）：约 4 小时穿过整个平面。 */
-export const DRAG_SPEED_AT_RADIUS = 0.25;
-/** 对数段能拖到的最大速度（平面/小时）：约 30 分钟穿过整个平面。 */
-export const DRAG_SPEED_MAX = 2;
-/** 超过线性半径多少倍封顶（像素超过 10 倍半径按 10 倍算）。 */
-export const DRAG_MAX_RATIO = 10;
+/*
+ * 用户第二轮原话：
+ *   「0-50px 时加一段慢速的指数段落，2px 距离大概 180 天一个平面，到 50px 大概 7 天一个平面。
+ *    50-120px 线性，120px 大概 12 小时一个平面。120-240px 又对数，最快 30 分钟一个平面。
+ *    矢量长度到 240 就封顶了。」
+ *
+ * 用「穿过一个平面需要多久」当锚点（速度 = 1 / 小时数）：
+ *   2px → 180 天（4320h）；50px → 7 天（168h）；120px → 12h；240px → 30 分钟（0.5h）
+ *  - 0–50px 指数段：v(2)=1/4320、v(50)=1/168，v(d)=v2*exp(k*(d-2))，k=ln(v50/v2)/48；
+ *    d≤0 返回 0；0<d<2 按同式外推（比 180 天更慢）。
+ *  - 50–120px 线性段：v = v50 + (v120-v50)*(d-50)/70。
+ *  - 120–240px 对数段：v = v120 + (v240-v120)*ln(d/120)/ln(2)。
+ *  - ≥240px 封顶：v = v240 = 2/h；界面上的矢量长度也按 240px 封顶。
+ * 各段在锚点处连续（50 / 120 / 240），全程单调不减。
+ */
+
+/** 指数段起点（px）：拖到 2px 就有约 180 天穿过平面的极慢矢量 */
+export const DRAG_EXP_START_PX = 2;
+/** 指数段终点（px）：约 7 天穿过平面 */
+export const DRAG_EXP_END_PX = 50;
+/** 线性段终点（px）：约 12 小时穿过平面 */
+export const DRAG_LINEAR_END_PX = 120;
+/** 矢量长度 / 拖拽距离封顶点（px）：约 30 分钟穿过平面，最快 2/h */
+export const DRAG_MAX_DISTANCE_PX = 240;
+
+/** 各锚点的「穿过一个平面所需小时数」 */
+export const DRAG_HOURS_AT_2PX = 180 * 24;
+export const DRAG_HOURS_AT_50PX = 7 * 24;
+export const DRAG_HOURS_AT_120PX = 12;
+export const DRAG_HOURS_AT_240PX = 0.5;
+
+/** 各锚点的速度（平面坐标 / 小时） */
+export const DRAG_SPEED_AT_2PX = 1 / DRAG_HOURS_AT_2PX;
+export const DRAG_SPEED_AT_50PX = 1 / DRAG_HOURS_AT_50PX;
+export const DRAG_SPEED_AT_120PX = 1 / DRAG_HOURS_AT_120PX;
+export const DRAG_SPEED_AT_240PX = 1 / DRAG_HOURS_AT_240PX;
+/** 封顶速度（平面/小时）：2/h，约 30 分钟穿过整个平面 */
+export const DRAG_SPEED_MAX = DRAG_SPEED_AT_240PX;
+/** 指数段的增长率 k：v(d)=v2*exp(k*(d-2)) */
+export const DRAG_EXP_K =
+  Math.log(DRAG_SPEED_AT_50PX / DRAG_SPEED_AT_2PX) / (DRAG_EXP_END_PX - DRAG_EXP_START_PX);
+
+/** 拖拽距离所在的刻度段；读数徽标与 data-vector-scale 共用 */
+export type DragScale = "exp" | "linear" | "log" | "capped";
+
+/**
+ * 拖拽距离 → 刻度段。
+ * 边界归属：2px / 50px 算指数段，120px 算线性段，240px 起算封顶。
+ */
+export function dragScaleOf(distancePx: number): DragScale {
+  const d = Number.isFinite(distancePx) ? distancePx : 0;
+  if (d >= DRAG_MAX_DISTANCE_PX) return "capped";
+  if (d > DRAG_LINEAR_END_PX) return "log";
+  if (d > DRAG_EXP_END_PX) return "linear";
+  return "exp";
+}
 
 /**
  * 拖拽距离（像素）→ 速度（平面坐标/小时）。
- *
- * 线性段（≤120px）：0 → 0.25/h，短距离好控制；
- * 对数段（>120px）：从 0.25 平滑升到 2.0/h，用对数让「再拖一点」还能继续加速，
- * 而不是一过阈值就爆表。两段在 120px 处连续（值都是 0.25）。
+ * 锚点与分段见上方注释；d≥240 封顶在 2/h。
  */
 export function speedFromDragPx(distancePx: number): number {
-  const d = Math.max(0, Number.isFinite(distancePx) ? distancePx : 0);
-  if (d <= DRAG_LINEAR_RADIUS_PX) {
-    return (d / DRAG_LINEAR_RADIUS_PX) * DRAG_SPEED_AT_RADIUS;
+  const d = Number.isFinite(distancePx) ? distancePx : 0;
+  if (d <= 0) return 0;
+  if (d <= DRAG_EXP_END_PX) {
+    // 0<d<2 按同式外推：比 180 天还慢，但仍是正速度
+    return DRAG_SPEED_AT_2PX * Math.exp(DRAG_EXP_K * (d - DRAG_EXP_START_PX));
   }
-  const ratio = Math.min(d / DRAG_LINEAR_RADIUS_PX, DRAG_MAX_RATIO);
-  const t = Math.log(ratio) / Math.log(DRAG_MAX_RATIO);
-  return DRAG_SPEED_AT_RADIUS + (DRAG_SPEED_MAX - DRAG_SPEED_AT_RADIUS) * t;
+  if (d <= DRAG_LINEAR_END_PX) {
+    const t = (d - DRAG_EXP_END_PX) / (DRAG_LINEAR_END_PX - DRAG_EXP_END_PX);
+    return DRAG_SPEED_AT_50PX + (DRAG_SPEED_AT_120PX - DRAG_SPEED_AT_50PX) * t;
+  }
+  if (d < DRAG_MAX_DISTANCE_PX) {
+    const t = Math.log(d / DRAG_LINEAR_END_PX) / Math.log(2);
+    return DRAG_SPEED_AT_120PX + (DRAG_SPEED_AT_240PX - DRAG_SPEED_AT_120PX) * t;
+  }
+  return DRAG_SPEED_MAX;
 }
 
 export interface DragVelocity {
@@ -68,7 +121,8 @@ export function velocityForDrag(
   if (lenPx < 1e-6 || planeWidth <= 0 || planeHeight <= 0) {
     return { velocityX: 0, velocityY: 0, speed: 0 };
   }
-  const speed = speedFromDragPx(lenPx);
+  // 超过 240px 只按 240px 算速度（方向仍取实际拖拽方向）；长度封顶在界面画箭头时体现
+  const speed = speedFromDragPx(Math.min(lenPx, DRAG_MAX_DISTANCE_PX));
   const nx = dxPx / planeWidth;
   const ny = dyPx / planeHeight;
   const nlen = Math.hypot(nx, ny) || 1;
