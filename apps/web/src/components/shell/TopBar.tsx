@@ -1,6 +1,16 @@
 import { useNavigate, useLocation } from "react-router-dom";
-import { Bell, ChevronRight, LogOut, Monitor, Moon, Search, Settings, Sun } from "lucide-react";
-import { Avatar, Menu, useToast } from "@detter/ui";
+import {
+  Bell,
+  ChevronRight,
+  LogOut,
+  Monitor,
+  Moon,
+  Search,
+  Settings,
+  Sparkles,
+  Sun,
+} from "lucide-react";
+import { Avatar, Menu, cn, useToast } from "@detter/ui";
 import type { MenuItem } from "@detter/ui";
 import { relativeTime } from "@detter/shared";
 import { useAuth } from "@/app/auth";
@@ -35,6 +45,7 @@ export function TopBar() {
 
         <div className="ml-auto flex shrink-0 items-center gap-2">
           <SearchPlaceholder />
+          <AiAssistantButton />
           <NotificationBell />
           <SyncBadge />
           <AvatarMenu />
@@ -58,11 +69,40 @@ export function MobileHeader() {
         <h1 className="truncate text-h2 text-ink-900">{title}</h1>
       </div>
       <div className="ml-auto flex items-center gap-2">
+        <AiAssistantButton compact />
         <NotificationBell compact />
         <SyncBadge compact />
         <AvatarMenu />
       </div>
     </header>
+  );
+}
+
+/**
+ * 右侧 AI 助手入口。
+ *
+ * 桌面工具条与移动标题栏共用：桌面上放在搜索右侧，移动端放在提醒铃铛左侧。
+ * `aria-pressed` 反映抽屉是否打开，视觉上与打开态共用 accent 软底。
+ */
+function AiAssistantButton({ compact = false }: { compact?: boolean }) {
+  const open = useUIStore((state) => state.aiPanelOpen);
+  const toggle = useUIStore((state) => state.toggleAiPanel);
+  return (
+    <button
+      type="button"
+      onClick={toggle}
+      aria-label="AI 助手"
+      aria-pressed={open}
+      title="AI 助手"
+      className={cn(
+        "relative flex size-11 items-center justify-center rounded-md transition-colors duration-[var(--dur-1)]",
+        open
+          ? "bg-accent-soft text-accent"
+          : "text-ink-500 hover:bg-surface-sunken hover:text-ink-900",
+      )}
+    >
+      <Sparkles className={compact ? "size-4" : "size-[18px]"} aria-hidden="true" />
+    </button>
   );
 }
 

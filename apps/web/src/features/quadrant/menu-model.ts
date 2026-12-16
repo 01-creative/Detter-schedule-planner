@@ -34,6 +34,27 @@ export function buildCellContextMenu(): MenuEntry[] {
   return [{ type: "item", key: "new", label: "在此新建任务" }];
 }
 
+/**
+ * 预测路线上的右键菜单。
+ *
+ * 只做两件事：在点击位置设中止点；已有中止点时取消它。
+ * 命中区域是轨迹的透明 hit path，所以菜单里不出现「新建 / 删除」这类任务操作，
+ * 避免用户以为右键的是任务本身。
+ */
+export function buildMotionContextMenu({
+  task,
+}: {
+  task: Pick<Task, "velocityStopAt">;
+}): MenuEntry[] {
+  const hasStop = typeof task.velocityStopAt === "number" && Number.isFinite(task.velocityStopAt);
+  return [
+    { type: "item", key: "motion-stop", label: "在此设置中止点…" },
+    ...(hasStop
+      ? [{ type: "item" as const, key: "motion-release-stop", label: "取消中止点" }]
+      : []),
+  ];
+}
+
 export function buildTaskContextMenu({ task, goals, quadrant }: TaskMenuContext): MenuEntry[] {
   const done = task.status === "done";
 

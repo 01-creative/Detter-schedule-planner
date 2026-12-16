@@ -25,6 +25,7 @@ import { pushRoutes } from "./routes/push";
 import { calendarRoutes } from "./routes/calendar";
 import { courseRoutes } from "./routes/courses";
 import { aiAccessRoutes } from "./routes/ai";
+import { aiChatRoutes } from "./routes/aiChat";
 
 /** 请求体上限：安全文档要求 1MB（同步批次最多 500 个 op）。 */
 export const MAX_BODY_BYTES = 1024 * 1024;
@@ -110,7 +111,13 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
     cors({
       origin: (origin) => (resolved.config.allowedOrigins.includes(origin) ? origin : null),
       allowMethods: ["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
-      allowHeaders: ["content-type", "authorization", "x-detter-csrf", "x-request-id", "x-detter-device"],
+      allowHeaders: [
+        "content-type",
+        "authorization",
+        "x-detter-csrf",
+        "x-request-id",
+        "x-detter-device",
+      ],
       exposeHeaders: ["x-request-id"],
       credentials: true,
       maxAge: 86_400,
@@ -163,13 +170,17 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
   protectedApi.route("/", exportRoutes(resolved));
   protectedApi.route("/", reminderRoutes(resolved));
   protectedApi.route("/", pushRoutes(resolved));
+  // 右侧 AI 助手：/ai/chat 与 /ai/chat/config 必须在通用 CRUD 之前挂载
+  protectedApi.route("/", aiChatRoutes(resolved));
   // 课程的补充端点要排在通用 CRUD 之前：/courses/summary 否则会被 /:collection/:id 当成课程 ID
   protectedApi.route("/", courseRoutes(resolved));
   // 通用 CRUD 放最后：/:collection 会吞掉任何未匹配的单段路径
   protectedApi.route("/", crudRoutes(resolved));
   app.route("/api/v1", protectedApi);
 
-  app.notFound((c) => fail(c, "not_found", `未找到 ${c.req.method} ${new URL(c.req.url).pathname}`));
+  app.notFound((c) =>
+    fail(c, "not_found", `未找到 ${c.req.method} ${new URL(c.req.url).pathname}`),
+  );
 
   app.onError((error, c) => {
     if (error instanceof ApiError) {
@@ -178,7 +189,10 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
 
     if (error instanceof ZodError) {
       return fail(c, "validation_error", "请求参数不合法", {
-        issues: error.issues.map((issue) => ({ path: issue.path.join("."), message: issue.message })),
+        issues: error.issues.map((issue) => ({
+          path: issue.path.join("."),
+          message: issue.message,
+        })),
       });
     }
 

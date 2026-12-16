@@ -29,6 +29,8 @@ export interface SettingRow {
 export const SECRET_SETTING_KEYS: ReadonlySet<string> = new Set([
   "wechat.token",
   "reminders.calendarToken",
+  // 右侧 AI 对话面板的厂商密钥（DeepSeek / OpenAI）。服务端内部用 readSettingValues 取原值。
+  "ai.chat.apiKey",
 ]);
 
 /** 掩码值：不是空串，前端据此判断「已配置」。 */
@@ -62,7 +64,12 @@ export async function readSettings(db: Db, userId: string): Promise<Record<strin
   return settings;
 }
 
-/** 只读指定 key（服务层用，避免把微信 token 这类大对象反复解析）。 */
+/**
+ * 只读指定 key（未掩码）。
+ *
+ * 这是服务端内部读取密钥原值的唯一路径：提醒服务读微信 token、AI 对话服务读厂商密钥，
+ * 都直接走它；HTTP 层只允许经 maskSettingValue 后暴露。
+ */
 export async function readSettingValues(
   db: Db,
   userId: string,
@@ -164,9 +171,18 @@ export async function writeSettings(
     throw new Error("一次最多写入 200 个设置项");
   }
 
+  let written = 0;
   for (const [key, value] of entries) {
     if (isSecretSetting(key)) {
+      /*
+       * 掩码回传 = 前端没有改密钥。
+       *
+       * GET /settings 对密钥只返回 SECRET_MASK；设置页保存别的字段时若把整份表单 POST 回来，
+       * 不能把 `••••••••` 当成新密钥覆盖掉真实值。显式清除传 null，写空串也表示清空。
+       */
+      if (value === SECRET_MASK) continue;
       await writeSecretSetting(db, userId, key, value, now, options.deviceId ?? "");
+      written += 1;
       continue;
     }
 
@@ -186,7 +202,8 @@ export async function writeSettings(
         now,
       });
     }
+    written += 1;
   }
 
-  return entries.length;
+  return written;
 }

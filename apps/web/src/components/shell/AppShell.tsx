@@ -4,6 +4,7 @@ import { motion, useReducedMotion } from "motion/react";
 import { Plus } from "lucide-react";
 import { AppErrorBoundary } from "@/components/common/ErrorBoundary";
 import { LoadingState } from "@/components/common/LoadingState";
+import { AiChatPanel } from "@/features/ai/AiChatPanel";
 import { useCaptureStore } from "@/stores/capture";
 import { MobileTabBar } from "./MobileTabBar";
 import { SideNav } from "./SideNav";
@@ -44,6 +45,8 @@ export function AppShell() {
       </div>
       <MobileTabBar />
       <MobileFab />
+      {/* 常驻挂载：关闭只切可见性，再打开时对话历史与输入草稿还在 */}
+      <AiChatPanel />
     </div>
   );
 }

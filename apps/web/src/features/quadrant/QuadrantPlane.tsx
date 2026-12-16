@@ -1,17 +1,13 @@
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
-import type {
-  MouseEvent as ReactMouseEvent,
-  PointerEvent as ReactPointerEvent,
-} from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
 import type { Course, Goal, Quadrant, Task } from "@detter/shared";
-import { QUADRANT_META } from "@detter/shared";
+import {
+  QUADRANT_META,
+  hasMotion,
+  setMotion,
+  velocityForDrag,
+  type MotionPatch,
+} from "@detter/shared";
 import { cn } from "@detter/ui";
 import { formatWhen } from "@/lib/format";
 import { courseIdFromTags, resolveTaskColor } from "@/lib/task-color";
@@ -19,6 +15,7 @@ import { taskNumber } from "@/lib/task-label";
 import { PlaneAxes, PlaneBackdrop, PlaneQuadrantHeaders } from "./PlaneChrome";
 import { PlaneTaskMarker } from "./PlaneTaskMarker";
 import { InlineComposer } from "./InlineComposer";
+import { PlaneMotionLayer } from "./PlaneMotionLayer";
 import type { BoardStats } from "./stats";
 import type { PlaneLabelLayout } from "./types";
 import {
@@ -28,11 +25,16 @@ import {
   layoutPlaneLabels,
   nextFreePlanePosition,
   quadrantFromPosition,
-  resolveTaskPoint,
   unitFromPoint,
   type PlanePoint,
 } from "./geometry";
 import { useMediaQuery } from "./useMediaQuery";
+import {
+  buildPlaneMotionScene,
+  currentPointOf,
+  isVectorDragActive,
+  motionStatusLine,
+} from "./motion-view";
 
 /**
  * 一张连续的坐标系平面（不是四个格子）。
@@ -43,6 +45,8 @@ import { useMediaQuery } from "./useMediaQuery";
  */
 export interface QuadrantPlaneProps {
   tasks: Task[];
+  /** 平面时钟：有运动任务时每秒刷新（见 use-plane-clock） */
+  now: number;
   goalsById: Map<string, Goal>;
   coursesById: Map<string, Course>;
   stats: BoardStats;
@@ -59,6 +63,10 @@ export interface QuadrantPlaneProps {
   onBlankContextMenu: (point: PlanePoint, event: ReactMouseEvent<HTMLElement>) => void;
   onBlankDoubleClick: (point: PlanePoint) => void;
   onMoveTask: (task: Task, point: PlanePoint) => Promise<void>;
+  /** 矢量拖拽松手：patch 由 setMotion 算好（锚点 / 速度 / 清中止点） */
+  onSetMotion: (task: Task, patch: MotionPatch) => Promise<void>;
+  /** 预测路线右键：由板子打开「运动」菜单（设/取消中止点） */
+  onMotionContextMenu: (taskId: string, point: PlanePoint, event: ReactMouseEvent<Element>) => void;
   onComposerSubmit: (title: string) => void;
   onComposerCancel: () => void;
 }
@@ -83,6 +91,24 @@ interface DragSession {
   longPressFired: boolean;
 }
 
+/** 矢量拖拽的预览状态（松手后保留到落库完成，避免闪回） */
+interface VectorVisual {
+  taskId: string;
+  origin: PlanePoint;
+  pointerPx: { x: number; y: number };
+  committing: boolean;
+}
+
+interface VectorSession {
+  task: Task;
+  pointerId: number;
+  rect: DOMRect;
+  origin: PlanePoint;
+  pointerPx: { x: number; y: number };
+  raf: number;
+  cleanup: (() => void) | null;
+}
+
 const MOUSE_THRESHOLD = 3;
 const TOUCH_THRESHOLD = 6;
 const LONG_PRESS_MS = 460;
@@ -97,16 +123,13 @@ function isInteractive(target: EventTarget | null): boolean {
     target instanceof Element &&
     Boolean(
       target.closest(
-        "[data-plane-task], [data-plane-label], [data-plane-hover-card], [data-plane-composer], [data-plane-peek], [role='menu'], input, textarea, button",
+        "[data-plane-task], [data-plane-label], [data-plane-hover-card], [data-plane-composer], [data-plane-peek], [role='menu'], input, textarea, button, [data-motion-hit]",
       ),
     )
   );
 }
 
-function eventPoint(
-  event: { clientX: number; clientY: number },
-  rect: DOMRect,
-): PlanePoint {
+function eventPoint(event: { clientX: number; clientY: number }, rect: DOMRect): PlanePoint {
   return clampPlanePoint(
     unitFromPoint(event.clientX, event.clientY, {
       left: rect.left,
@@ -127,6 +150,7 @@ function roundPoint(point: PlanePoint): PlanePoint {
 
 export function QuadrantPlane({
   tasks,
+  now,
   goalsById,
   coursesById,
   stats,
@@ -143,6 +167,8 @@ export function QuadrantPlane({
   onBlankContextMenu,
   onBlankDoubleClick,
   onMoveTask,
+  onSetMotion,
+  onMotionContextMenu,
   onComposerSubmit,
   onComposerCancel,
 }: QuadrantPlaneProps) {
@@ -161,11 +187,15 @@ export function QuadrantPlane({
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [peekId, setPeekId] = useState<string | null>(null);
   const [drag, setDrag] = useState<DragVisual | null>(null);
+  const [vectorVisual, setVectorVisual] = useState<VectorVisual | null>(null);
+  /** 按住 Shift：显示所有运动点的矢量与关键节点 */
+  const [showAllVectors, setShowAllVectors] = useState(false);
   const hoverTimer = useRef<number | null>(null);
   const hoverShowTimer = useRef<number | null>(null);
   const hoveredRef = useRef<string | null>(null);
   const suppressClickUntil = useRef(0);
   const sessionRef = useRef<DragSession | null>(null);
+  const vectorSessionRef = useRef<VectorSession | null>(null);
   const touchTapRef = useRef<{ at: number; x: number; y: number } | null>(null);
   const lastTouchDoubleRef = useRef(0);
 
@@ -199,17 +229,53 @@ export function QuadrantPlane({
       const session = sessionRef.current;
       if (session?.raf) cancelAnimationFrame(session.raf);
       if (session?.longPress) window.clearTimeout(session.longPress);
+      const vectorSession = vectorSessionRef.current;
+      if (vectorSession) {
+        if (vectorSession.raf) cancelAnimationFrame(vectorSession.raf);
+        vectorSession.cleanup?.();
+        vectorSessionRef.current = null;
+      }
     },
     [],
   );
 
+  /**
+   * 按住 Shift 查看所有点的矢量。
+   *
+   * 只监听 Shift 的按下/松开；松开任意键时只要 shiftKey 已为 false 也退出，
+   * 避免在别的窗口松开 Shift 导致状态卡住。窗口失焦时一并清理。
+   * 不改动任何既有 Shift+点击 行为（平面目前没有，其他组件不受影响）。
+   */
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Shift" || event.shiftKey) setShowAllVectors(true);
+    };
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (event.key === "Shift" || !event.shiftKey) setShowAllVectors(false);
+    };
+    const onBlur = () => setShowAllVectors(false);
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, []);
+
   /* ------------------------------- 基础数据 ------------------------------- */
 
+  /**
+   * 每个任务此刻在平面上的坐标：
+   * 静止点 = resolveTaskPoint（兼容旧坐标），运动点 = effectivePosition(task, now)。
+   * 注意这里传入的任务始终是**原始任务**（锚点语义），不能把派生坐标再传给 motion.ts。
+   */
   const basePoints = useMemo(() => {
     const map = new Map<string, PlanePoint>();
-    for (const task of tasks) map.set(task.id, resolveTaskPoint(task));
+    for (const task of tasks) map.set(task.id, currentPointOf(task, now));
     return map;
-  }, [tasks]);
+  }, [tasks, now]);
 
   /**
    * 重合的点自动散开。
@@ -218,12 +284,22 @@ export function QuadrantPlane({
    * 不散开就会叠成一个点、标签挤成一列——看起来像渲染坏了。
    * 这里用与「新建任务」相同的黄金角螺旋做一次确定性摊开：
    * 只影响显示，不改库；用户把点拖走后，落库的就是真实坐标。
+   *
+   * 运动点不参与散开：它必须画在有效位置上，否则预测轨迹会和圆点脱节；
+   * 静止点则绕着运动点（以及彼此）错开。
    */
   const shownPoints = useMemo(() => {
     const placed: PlanePoint[] = [];
     const map = new Map<string, PlanePoint>();
     const ordered = [...tasks].sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
-    for (const task of ordered) {
+    const moving = ordered.filter((task) => hasMotion(task));
+    const still = ordered.filter((task) => !hasMotion(task));
+    for (const task of moving) {
+      const base = basePoints.get(task.id) ?? DEFAULT_PLANE_POSITION;
+      map.set(task.id, base);
+      placed.push(base);
+    }
+    for (const task of still) {
       const base = basePoints.get(task.id) ?? DEFAULT_PLANE_POSITION;
       const point = nextFreePlanePosition(placed, base);
       map.set(task.id, point);
@@ -250,7 +326,7 @@ export function QuadrantPlane({
           quadrant: quadrantFromPosition(point.x, point.y),
         };
       }),
-    [tasks, basePoints, drag, preview],
+    [tasks, shownPoints, drag, preview],
   );
 
   const labels = useMemo(() => {
@@ -277,10 +353,9 @@ export function QuadrantPlane({
     const dotY = marker.point.y * size.height;
     const cardWidth = 236;
     const left =
-      dotX + 14 + cardWidth <= size.width - 8
-        ? dotX + 14
-        : Math.max(8, dotX - 14 - cardWidth);
-    const top = Math.min(Math.max(8, dotY - 32), Math.max(8, size.height - 86));
+      dotX + 14 + cardWidth <= size.width - 8 ? dotX + 14 : Math.max(8, dotX - 14 - cardWidth);
+    // 卡片可能多一行「运动中」提示，底部预留从 86 放宽到 106
+    const top = Math.min(Math.max(8, dotY - 32), Math.max(8, size.height - 106));
     return { left, top };
   }, [hoveredId, markers, size.height, size.width]);
 
@@ -291,16 +366,64 @@ export function QuadrantPlane({
     const dotX = marker.point.x * size.width;
     const dotY = marker.point.y * size.height;
     const width = 248;
-    const cardHeight = 116;
+    const motionLine = motionStatusLine(marker.task, now);
+    const cardHeight = motionLine ? 140 : 116;
     const left = Math.min(Math.max(10, dotX - 24), Math.max(10, size.width - width - 10));
     // 下半屏优先往上弹，避免盖住 Q3/Q4 的标题和底部轴标签
     const below = dotY + 16;
     const top =
-      below + cardHeight > size.height - 10
-        ? Math.max(10, dotY - cardHeight - 16)
-        : below;
-    return { marker, left, top };
-  }, [markers, peekId, size.height, size.width]);
+      below + cardHeight > size.height - 10 ? Math.max(10, dotY - cardHeight - 16) : below;
+    return { marker, left, top, motionLine };
+  }, [markers, now, peekId, size.height, size.width]);
+
+  /* ----------------------------- 运动图层数据 ----------------------------- */
+
+  /**
+   * 普通拖动 / 坐标预览期间，这个点的旧轨迹先藏起来：
+   * 点已经被拖到别处了，旧轨迹还留在原地会让人以为松手后会弹回去。
+   * 矢量拖拽预览由 buildPlaneMotionScene 自己处理（同一任务只画预览）。
+   */
+  const suppressedMotionIds = useMemo(() => {
+    const ids = new Set<string>();
+    if (drag) ids.add(drag.taskId);
+    if (preview) ids.add(preview.taskId);
+    return ids;
+  }, [drag, preview]);
+
+  const tasksById = useMemo(() => new Map(tasks.map((task) => [task.id, task])), [tasks]);
+
+  const motionColorOf = useCallback(
+    (taskId: string): string => {
+      const task = tasksById.get(taskId);
+      if (!task) return "var(--accent)";
+      return resolveTaskColor(
+        task,
+        task.goalId ? (goalsById.get(task.goalId) ?? null) : null,
+        courseOf(task),
+      );
+    },
+    [courseOf, goalsById, tasksById],
+  );
+
+  const motionScene = useMemo(
+    () =>
+      buildPlaneMotionScene({
+        tasks,
+        now,
+        size,
+        selectedId,
+        showAll: showAllVectors && !vectorVisual,
+        suppressedTaskIds: suppressedMotionIds,
+        vectorPreview: vectorVisual
+          ? {
+              taskId: vectorVisual.taskId,
+              origin: vectorVisual.origin,
+              pointerPx: vectorVisual.pointerPx,
+            }
+          : null,
+      }),
+    [tasks, now, size, selectedId, showAllVectors, vectorVisual, suppressedMotionIds],
+  );
 
   /* -------------------------------- 悬停 --------------------------------- */
 
@@ -343,32 +466,212 @@ export function QuadrantPlane({
 
   /* -------------------------------- 拖动 --------------------------------- */
 
-  const cleanupSession = useCallback((options: { commit?: boolean; point?: PlanePoint } = {}) => {
-    const session = sessionRef.current;
-    if (!session) return;
-    if (session.raf) cancelAnimationFrame(session.raf);
-    if (session.longPress) window.clearTimeout(session.longPress);
-    sessionRef.current = null;
+  const cleanupSession = useCallback(
+    (options: { commit?: boolean; point?: PlanePoint } = {}) => {
+      const session = sessionRef.current;
+      if (!session) return;
+      if (session.raf) cancelAnimationFrame(session.raf);
+      if (session.longPress) window.clearTimeout(session.longPress);
+      sessionRef.current = null;
 
-    if (options.commit && options.point) {
-      const point = roundPoint(options.point);
-      // 保持拖动中的视觉位置，等 liveQuery 回来再撤掉，避免闪回旧坐标
-      setDrag({ taskId: session.task.id, x: point.x, y: point.y });
-      suppressClickUntil.current = Date.now() + CLICK_SUPPRESS_MS;
-      void onMoveTask(session.task, point).finally(() => {
+      if (options.commit && options.point) {
+        const point = roundPoint(options.point);
+        // 保持拖动中的视觉位置，等 liveQuery 回来再撤掉，避免闪回旧坐标
+        setDrag({ taskId: session.task.id, x: point.x, y: point.y });
+        suppressClickUntil.current = Date.now() + CLICK_SUPPRESS_MS;
+        void onMoveTask(session.task, point).finally(() => {
+          setDrag(null);
+        });
+      } else {
         setDrag(null);
-      });
-    } else {
-      setDrag(null);
-      if (session.active) suppressClickUntil.current = Date.now() + CLICK_SUPPRESS_MS;
-    }
-  }, [onMoveTask]);
+        if (session.active) suppressClickUntil.current = Date.now() + CLICK_SUPPRESS_MS;
+      }
+    },
+    [onMoveTask],
+  );
+
+  /**
+   * Ctrl / Cmd + 左键拖动：从圆点拖出速度矢量。
+   *
+   * 与普通拖动的区别：
+   * - 圆点不动，鼠标位置决定「方向 + 大小」（前 120px 线性，之后对数）；
+   * - 拖动中实时画矢量线、读数、虚线预测轨迹与未来节点（由 motionScene 计算）；
+   * - 松手才落库；拖动距离 < 4px 视为 Ctrl+点击，取消且不改变原矢量；
+   * - Esc / 指针取消 / 窗口失焦都会取消本次拖拽；
+   * - 落库完成前保留预览，避免圆点闪回旧轨道。
+   */
+  const beginVectorDrag = useCallback(
+    (task: Task, event: ReactPointerEvent<HTMLElement>, plane: HTMLDivElement) => {
+      if (vectorSessionRef.current || sessionRef.current) return;
+      const rect = plane.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      // 起点用圆点「显示位置」：静止点可能在重合时被散开过，锚在显示位置才不会一松手就跳
+      const origin =
+        shownPoints.get(task.id) ?? basePoints.get(task.id) ?? currentPointOf(task, Date.now());
+      onSelect(task.id);
+      setPeekId(null);
+      setHoveredId(null);
+      suppressClickUntil.current = Date.now() + CLICK_SUPPRESS_MS;
+
+      const session: VectorSession = {
+        task,
+        pointerId: event.pointerId,
+        rect,
+        origin,
+        pointerPx: { x: event.clientX - rect.left, y: event.clientY - rect.top },
+        raf: 0,
+        cleanup: null,
+      };
+      vectorSessionRef.current = session;
+
+      const originPx = { x: origin.x * rect.width, y: origin.y * rect.height };
+      const distanceOf = (pointerPx: { x: number; y: number }) =>
+        Math.hypot(pointerPx.x - originPx.x, pointerPx.y - originPx.y);
+
+      const schedule = (clientX: number, clientY: number) => {
+        session.pointerPx = { x: clientX - rect.left, y: clientY - rect.top };
+        if (session.raf) return;
+        session.raf = requestAnimationFrame(() => {
+          session.raf = 0;
+          if (isVectorDragActive(distanceOf(session.pointerPx))) {
+            setVectorVisual({
+              taskId: task.id,
+              origin,
+              pointerPx: session.pointerPx,
+              committing: false,
+            });
+          } else {
+            setVectorVisual(null);
+          }
+        });
+      };
+
+      const cleanupListeners = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onCancel);
+        window.removeEventListener("keydown", onKeyDown);
+        window.removeEventListener("blur", onBlur);
+        if (session.cleanup === cleanupListeners) session.cleanup = null;
+      };
+
+      const stopSession = () => {
+        cleanupListeners();
+        if (session.raf) {
+          cancelAnimationFrame(session.raf);
+          session.raf = 0;
+        }
+        if (vectorSessionRef.current === session) vectorSessionRef.current = null;
+      };
+
+      const onMove = (moveEvent: PointerEvent) => {
+        const current = vectorSessionRef.current;
+        if (!current || moveEvent.pointerId !== current.pointerId) return;
+        if (moveEvent.cancelable) moveEvent.preventDefault();
+        schedule(moveEvent.clientX, moveEvent.clientY);
+      };
+
+      const onUp = (upEvent: PointerEvent) => {
+        const current = vectorSessionRef.current;
+        if (!current || upEvent.pointerId !== current.pointerId) return;
+        const pointerPx = {
+          x: upEvent.clientX - rect.left,
+          y: upEvent.clientY - rect.top,
+        };
+        const distance = distanceOf(pointerPx);
+        stopSession();
+        suppressClickUntil.current = Date.now() + CLICK_SUPPRESS_MS;
+        if (!isVectorDragActive(distance)) {
+          setVectorVisual(null);
+          return;
+        }
+        const drag = velocityForDrag(
+          pointerPx.x - originPx.x,
+          pointerPx.y - originPx.y,
+          rect.width,
+          rect.height,
+        );
+        if (!(drag.speed > 0)) {
+          setVectorVisual(null);
+          return;
+        }
+        // 先保留预览（线 + 轨迹 + 节点），等 liveQuery 回来再由任务自己的轨迹接管
+        setVectorVisual({ taskId: task.id, origin, pointerPx, committing: true });
+        const releaseNow = Date.now();
+        /*
+         * 静止点：锚点用它的显示位置（可能被散开过），保证圆点不跳；
+         * 运动点：setMotion 会按此刻有效位置重锚，新速度从当前位置出发。
+         */
+        const anchorTask: Task = hasMotion(task)
+          ? task
+          : {
+              ...task,
+              posX: origin.x,
+              posY: origin.y,
+              velocityX: 0,
+              velocityY: 0,
+              velocityAt: null,
+              velocityStopAt: null,
+            };
+        const patch = setMotion(
+          anchorTask,
+          { velocityX: drag.velocityX, velocityY: drag.velocityY },
+          releaseNow,
+        );
+        void onSetMotion(task, patch).finally(() => {
+          setVectorVisual((currentVisual) =>
+            currentVisual && currentVisual.taskId === task.id && currentVisual.committing
+              ? null
+              : currentVisual,
+          );
+        });
+      };
+
+      const onCancel = (cancelEvent: PointerEvent) => {
+        const current = vectorSessionRef.current;
+        if (!current || cancelEvent.pointerId !== current.pointerId) return;
+        stopSession();
+        setVectorVisual(null);
+        suppressClickUntil.current = Date.now() + CLICK_SUPPRESS_MS;
+      };
+
+      const onKeyDown = (keyEvent: KeyboardEvent) => {
+        if (keyEvent.key !== "Escape") return;
+        keyEvent.preventDefault();
+        stopSession();
+        setVectorVisual(null);
+        suppressClickUntil.current = Date.now() + CLICK_SUPPRESS_MS;
+      };
+
+      const onBlur = () => {
+        if (!vectorSessionRef.current) return;
+        stopSession();
+        setVectorVisual(null);
+        suppressClickUntil.current = Date.now() + CLICK_SUPPRESS_MS;
+      };
+
+      session.cleanup = cleanupListeners;
+      window.addEventListener("pointermove", onMove, { passive: false });
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onCancel);
+      window.addEventListener("keydown", onKeyDown);
+      window.addEventListener("blur", onBlur);
+    },
+    [basePoints, onSelect, onSetMotion, shownPoints],
+  );
 
   const beginDrag = useCallback(
     (task: Task, event: ReactPointerEvent<HTMLElement>) => {
       if (event.pointerType === "mouse" && event.button !== 0) return;
       const plane = planeRef.current;
-      if (!plane || sessionRef.current) return;
+      if (!plane || sessionRef.current || vectorSessionRef.current) return;
+      if ((event.ctrlKey || event.metaKey) && event.pointerType !== "touch") {
+        // Ctrl / Cmd + 左键 = 拖速度矢量；拦掉浏览器文本选择 / 原生拖拽手势
+        event.preventDefault();
+        event.stopPropagation();
+        beginVectorDrag(task, event, plane);
+        return;
+      }
       const rect = plane.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return;
 
@@ -376,7 +679,10 @@ export function QuadrantPlane({
       setPeekId(null);
       setHoveredId(null);
 
-      const start = clampPlanePoint(resolveTaskPoint(task), DOT_INSET);
+      const start = clampPlanePoint(
+        shownPoints.get(task.id) ?? currentPointOf(task, Date.now()),
+        DOT_INSET,
+      );
       const session: DragSession = {
         task,
         pointerId: event.pointerId,
@@ -475,7 +781,7 @@ export function QuadrantPlane({
       window.addEventListener("pointercancel", onCancel);
       window.addEventListener("keydown", onKeyDown);
     },
-    [cleanupSession, onLongPress, onSelect],
+    [beginVectorDrag, cleanupSession, onLongPress, onSelect, shownPoints],
   );
 
   /* ------------------------------ 空白交互 ------------------------------- */
@@ -486,6 +792,29 @@ export function QuadrantPlane({
     const rect = plane.getBoundingClientRect();
     return eventPoint(event, rect);
   }, []);
+
+  /**
+   * 右键命中预测路线（透明 hit path）：把点击处换算成平面坐标（0..1，不内缩——
+   * 路线可能贴边），交给板子打开「运动」菜单。
+   */
+  const handleMotionHitContextMenu = useCallback(
+    (taskId: string, event: ReactMouseEvent<SVGPathElement>) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const plane = planeRef.current;
+      if (!plane) return;
+      const rect = plane.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const point = unitFromPoint(event.clientX, event.clientY, {
+        left: rect.left,
+        top: rect.top,
+        width: rect.width,
+        height: rect.height,
+      });
+      onMotionContextMenu(taskId, point, event);
+    },
+    [onMotionContextMenu],
+  );
 
   const handlePlanePointerDown = useCallback(
     (event: ReactPointerEvent<HTMLElement>) => {
@@ -612,16 +941,23 @@ export function QuadrantPlane({
         })}
       </svg>
 
+      <PlaneMotionLayer
+        scene={motionScene}
+        size={size}
+        colorOf={motionColorOf}
+        onHitContextMenu={handleMotionHitContextMenu}
+      />
+
       {markers.map(({ task, point, quadrant }) => (
         <PlaneTaskMarker
           key={task.id}
           task={task}
           goal={task.goalId ? (goalsById.get(task.goalId) ?? null) : null}
-    course={courseOf(task)}
+          course={courseOf(task)}
           point={point}
           quadrant={quadrant}
           selected={selectedId === task.id}
-          dragging={drag?.taskId === task.id}
+          dragging={drag?.taskId === task.id || vectorVisual?.taskId === task.id}
           phone={phone}
           label={labels.get(task.id) ?? null}
           hovered={hoveredId === task.id}
@@ -679,6 +1015,37 @@ export function QuadrantPlane({
         </span>
       )}
 
+      {vectorVisual && motionScene.vector && !vectorVisual.committing && (
+        <div
+          className="plane-vector-readout"
+          data-vector-readout=""
+          data-vector-task={motionScene.vector.taskId}
+          data-vector-speed={motionScene.vector.speed.toFixed(4)}
+          data-vector-scale={motionScene.vector.logScale ? "log" : "linear"}
+          data-vector-distance={Math.round(motionScene.vector.distancePx)}
+          style={{
+            left: motionScene.vector.readout.left,
+            top: motionScene.vector.readout.top,
+            width: motionScene.vector.readout.width,
+          }}
+          role="status"
+          aria-live="polite"
+        >
+          <span className="plane-vector-readout-main">{motionScene.vector.speedText}</span>
+          {motionScene.vector.scaleText && (
+            <span className="plane-vector-scale-badge" data-vector-scale-badge="">
+              {motionScene.vector.scaleText}
+            </span>
+          )}
+        </div>
+      )}
+
+      {showAllVectors && !vectorVisual && (
+        <div className="plane-vector-hint" data-vector-hint="" role="status">
+          已显示全部矢量（松开 Shift 退出）
+        </div>
+      )}
+
       {peek && phone && (
         <div
           className="plane-peek"
@@ -695,17 +1062,22 @@ export function QuadrantPlane({
             style={{
               backgroundColor: resolveTaskColor(
                 peek.marker.task,
-                peek.marker.task.goalId
-                  ? (goalsById.get(peek.marker.task.goalId) ?? null)
-                  : null,
+                peek.marker.task.goalId ? (goalsById.get(peek.marker.task.goalId) ?? null) : null,
               ),
             }}
           />
-          <p className="plane-peek-title">{taskNumber(peek.marker.task)} {peek.marker.task.title}</p>
+          <p className="plane-peek-title">
+            {taskNumber(peek.marker.task)} {peek.marker.task.title}
+          </p>
           <p className="plane-peek-meta">
             {formatWhen(peek.marker.task)} · Q{peek.marker.quadrant}{" "}
             {QUADRANT_META[peek.marker.quadrant].short}
           </p>
+          {peek.motionLine && (
+            <p className="plane-peek-motion" data-peek-motion="">
+              {peek.motionLine}
+            </p>
+          )}
           <button
             type="button"
             onClick={() => handleFollowUp(peek.marker.task)}

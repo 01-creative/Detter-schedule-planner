@@ -109,8 +109,8 @@ describe("捕获面板 · 记录", () => {
     });
 
     expect(await screen.findByText(/切成/)).toBeInTheDocument();
-    expect(screen.getByText("买牛奶")).toBeInTheDocument();
-    expect(screen.getByText("明天 交电费")).toBeInTheDocument();
+    expect(screen.getByDisplayValue("买牛奶")).toBeInTheDocument();
+    expect(screen.getByDisplayValue("明天 交电费")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "全部保存" }));
 
@@ -124,6 +124,37 @@ describe("捕获面板 · 记录", () => {
     );
     expect(rows.every((row) => row.status === "pending")).toBe(true);
     expect(rows.every((row) => row.parsed !== null)).toBe(true);
+  });
+
+  it("导入阶段可以改切分：合并两条 / 拆开一条 / 改字，保存的就是改完的", async () => {
+    const user = userEvent.setup();
+    const input = await openPanel(user);
+
+    // 两条都被拆开了：第一行其实是「周五 复习线代」的备注，应合并
+    fireEvent.paste(input, {
+      clipboardData: {
+        getData: () => "1. 买牛奶\n2. 明天 交电费\n3. 周五 复习线代 #学习",
+      },
+    });
+
+    expect(await screen.findByText(/切成/)).toBeInTheDocument();
+
+    // 把第 2、3 条合并成「明天 交电费\n周五 复习线代 #学习」，再把它拆回两条
+    await user.click(screen.getByRole("button", { name: "合并第 2 条与下一条" }));
+    expect(screen.getAllByRole("textbox")).toHaveLength(3); // 主输入框 + 2 行预览
+    await user.click(screen.getByRole("button", { name: "拆分第 2 条" }));
+    expect(screen.getAllByRole("textbox")).toHaveLength(4); // 主输入框 + 3 行预览
+
+    // 改第 1 条文字
+    const first = screen.getByLabelText("第 1 条内容");
+    fireEvent.change(first, { target: { value: "买牛奶和鸡蛋" } });
+    await user.click(screen.getByRole("button", { name: "全部保存" }));
+
+    await waitFor(async () => {
+      expect(await db.inbox.count()).toBe(3);
+    });
+    const rows = (await db.inbox.toArray()).map((row) => row.rawText).sort();
+    expect(rows).toEqual(["买牛奶和鸡蛋", "明天 交电费", "周五 复习线代 #学习"].sort());
   });
 
   it("多行粘贴（无编号）：不再拆散，整段存成一条", async () => {

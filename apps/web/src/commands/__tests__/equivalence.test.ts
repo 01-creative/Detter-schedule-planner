@@ -15,8 +15,9 @@ import { executeCommand as executeLocally } from "../executor";
  * 比对「实体结果」与「产生的 changes」。
  *
  * 比对前做三件事，避免把实现细节当成差异：
- *   1) 忽略 id / createdAt / updatedAt / rev / deviceId —— id 由各自发号，rev 的推进时机不同
- *      （客户端 rev=0 等服务器分配，服务端 rev=1）；
+ *   1) 忽略 id / createdAt / updatedAt / rev / deviceId / seq —— id 由各自发号，
+ *      rev 的推进时机不同（客户端 rev=0 等服务器分配，服务端 rev=1）；
+ *      seq（T-N）同样由服务端分配，客户端执行器留 0 等服务端回填；
  *   2) deletedAt 折算成布尔 `deleted`，只比「有没有删」；
  *   3) 实体之间的引用（taskId 等）换成占位符 `<entity>#n`，占位序号来自 plan.ops 的顺序，
  *      两侧同构，因此引用关系仍然可比。
@@ -30,7 +31,7 @@ const USER = "user-eq";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const MIGRATIONS_DIR = path.resolve(HERE, "../../../../api/migrations");
 
-const BASE_KEYS = new Set(["id", "createdAt", "updatedAt", "rev", "deviceId"]);
+const BASE_KEYS = new Set(["id", "createdAt", "updatedAt", "rev", "deviceId", "seq"]);
 
 interface RawEntity {
   entity: EntityName;
@@ -518,7 +519,11 @@ describe("等价性：mindmap.move-nodes（拖动 / 整理 / 撤销整理共用�
       executeLocally("mindmap.move-nodes", input, { now: NOW, deviceId: DEVICE }),
     ).rejects.toMatchObject({ code: "validation_error" });
     await expect(
-      executeOnServer({ db: server.db, userId: USER, deviceId: DEVICE, now: NOW }, "mindmap.move-nodes", input),
+      executeOnServer(
+        { db: server.db, userId: USER, deviceId: DEVICE, now: NOW },
+        "mindmap.move-nodes",
+        input,
+      ),
     ).rejects.toMatchObject({ code: "validation_error" });
 
     // 被拒绝的命令不能在两侧留下写入

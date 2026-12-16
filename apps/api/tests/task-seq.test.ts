@@ -145,7 +145,100 @@ describe("任务编号 T-N", () => {
       },
     );
     expect(rpc.status).toBe(200);
-    const parsed = JSON.parse((rpc.body as unknown as { result?: { content?: Array<{ text?: string }> } }).result?.content?.[0]?.text ?? "{}") as { title?: string };
+    const parsed = JSON.parse(
+      (rpc.body as unknown as { result?: { content?: Array<{ text?: string }> } }).result
+        ?.content?.[0]?.text ?? "{}",
+    ) as { title?: string };
     expect(parsed.title).toBe("二号");
+  });
+
+  it("命令层写入（MCP create_task）也分配 T-N：AI 建的任务不是 T-?", async () => {
+    const server = await createTestServer();
+    const cookie = await setupUser(server);
+
+    // 先有一个 REST 建的任务占住 T-1
+    await call(server, "POST", "/api/v1/tasks", { cookie, body: { title: "已有任务" } });
+
+    const key = await call<{ plaintext: string }>(server, "POST", "/api/v1/api-keys", {
+      cookie,
+      body: { name: "mcp-seq-test", scopes: ["read", "write"] },
+    });
+    const bearer = key.body.data?.plaintext ?? "";
+
+    const created = await call<{ result?: { content?: Array<{ text?: string }> } }>(
+      server,
+      "POST",
+      "/api/v1/mcp",
+      {
+        headers: { authorization: `Bearer ${bearer}` },
+        body: {
+          jsonrpc: "2.0",
+          id: 2,
+          method: "tools/call",
+          params: { name: "create_task", arguments: { title: "AI 建的任务", quadrant: 1 } },
+        },
+      },
+    );
+    expect(created.status).toBe(200);
+    const task = JSON.parse(
+      (created.body as unknown as { result?: { content?: Array<{ text?: string }> } }).result
+        ?.content?.[0]?.text ?? "{}",
+    ) as { id?: string; seq?: number; title?: string };
+    expect(task.title).toBe("AI 建的任务");
+    expect(task.seq).toBe(2);
+
+    // 下一次 REST 新建接着 T-3，不撞号
+    const next = await call<{ seq: number }>(server, "POST", "/api/v1/tasks", {
+      cookie,
+      body: { title: "后面的任务" },
+    });
+    expect(next.body.data?.seq).toBe(3);
+  });
+
+  it("命令层写入：triage_inbox 建出的任务也有编号", async () => {
+    const server = await createTestServer();
+    const cookie = await setupUser(server);
+
+    const key = await call<{ plaintext: string }>(server, "POST", "/api/v1/api-keys", {
+      cookie,
+      body: { name: "mcp-triage-seq", scopes: ["read", "write"] },
+    });
+    const bearer = key.body.data?.plaintext ?? "";
+
+    const rpcCall = async (id: number, name: string, args: Record<string, unknown>) => {
+      const res = await call(server, "POST", "/api/v1/mcp", {
+        headers: { authorization: `Bearer ${bearer}` },
+        body: { jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } },
+      });
+      expect(res.status).toBe(200);
+      const raw = res.body as unknown as {
+        result?: { content?: Array<{ text?: string }> };
+        error?: unknown;
+      };
+      const text = raw.result?.content?.[0]?.text ?? "{}";
+      return JSON.parse(text) as Record<string, unknown>;
+    };
+
+    const captured = await rpcCall(3, "capture", { text: "明天下午 3 点交高数作业" });
+    const inboxId = captured.inboxId as string;
+    expect(inboxId).toBeTruthy();
+
+    const triaged = await rpcCall(4, "triage_inbox", {
+      id: inboxId,
+      patch: { title: "交高数作业", quadrant: 1 },
+    });
+    const task = triaged.task as { id: string; seq: number; title: string };
+    expect(task.title).toBe("交高数作业");
+    expect(task.seq).toBe(1);
+
+    // 列表接口读到的也是同一个编号（缺投影/字段对齐时这里会翻车）
+    const list = await call<{ items: Array<{ id: string; title: string; seq: number }> }>(
+      server,
+      "GET",
+      "/api/v1/tasks",
+      { cookie },
+    );
+    const listed = list.body.data?.items.find((item) => item.id === task.id);
+    expect(listed?.seq).toBe(1);
   });
 });

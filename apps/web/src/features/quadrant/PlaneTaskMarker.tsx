@@ -13,6 +13,7 @@ import { taskNumber } from "@/lib/task-label";
 import { urgencyOf } from "./urgency";
 import type { PlaneLabelLayout } from "./types";
 import type { PlanePoint } from "./geometry";
+import { motionStatusLine } from "./motion-view";
 
 /**
  * 平面上的一个任务标记：圆点 + 标签 + 悬停卡片。
@@ -82,6 +83,8 @@ export function PlaneTaskMarker({
   const pulse = urgencyOf(task, Date.now());
   const importance = 1 - point.y;
   const meta = taskMeta(task, goal);
+  /* 带运动矢量的点：悬停卡多一行速度提示（静止的点不显示，保持卡片干净） */
+  const motionLine = motionStatusLine(task, Date.now());
   const labelCls = cn(
     "plane-label",
     (done || dropped) && "is-done",
@@ -151,7 +154,12 @@ export function PlaneTaskMarker({
         <span
           aria-hidden="true"
           data-urgency={pulse.level}
-          className={cn("plane-dot", done && "is-done", dropped && "is-dropped", pulse.level !== "calm" && `is-${pulse.level}`)}
+          className={cn(
+            "plane-dot",
+            done && "is-done",
+            dropped && "is-dropped",
+            pulse.level !== "calm" && `is-${pulse.level}`,
+          )}
           style={{
             ["--dot-period" as string]: `${pulse.periodMs}ms`,
             ["--dot-scale" as string]: String(pulse.scale),
@@ -191,11 +199,13 @@ export function PlaneTaskMarker({
           />
           <p className="plane-hover-card-title">{task.title}</p>
           {meta && <p className="plane-hover-card-meta">{meta}</p>}
+          {motionLine && (
+            <p className="plane-hover-card-motion" data-hover-motion="">
+              {motionLine}
+            </p>
+          )}
           <span className="sr-only">按 Enter 打开详情</span>
-          <ArrowUpRight
-            className="absolute top-2 right-2 size-3 text-ink-300"
-            aria-hidden="true"
-          />
+          <ArrowUpRight className="absolute top-2 right-2 size-3 text-ink-300" aria-hidden="true" />
         </div>
       )}
     </>

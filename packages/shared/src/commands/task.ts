@@ -7,7 +7,12 @@ import {
   TaskSourceSchema,
   type Task,
 } from "../entities.ts";
-import { clampUnit, quadrantFromPoint, relocateToQuadrant, resolvePlanePoint } from "../quadrant.ts";
+import {
+  clampUnit,
+  quadrantFromPoint,
+  relocateToQuadrant,
+  resolvePlanePoint,
+} from "../quadrant.ts";
 import {
   CommandError,
   defineCommand,
@@ -50,6 +55,11 @@ const createFields = z.object({
   manualQuadrant: z.boolean().optional(),
   posX: z.number().optional(),
   posY: z.number().optional(),
+  /** 运动矢量（见 entities.TaskSchema）；新建时通常不传，交给 UI 设置 */
+  velocityX: z.number().min(-10).max(10).optional(),
+  velocityY: z.number().min(-10).max(10).optional(),
+  velocityAt: nullableInt.optional(),
+  velocityStopAt: nullableInt.optional(),
   goalId: z.string().nullable().default(null),
   okrId: z.string().nullable().default(null),
   krId: z.string().nullable().default(null),
@@ -81,6 +91,10 @@ const updateFields = z.object({
   manualQuadrant: z.boolean().optional(),
   posX: z.number().optional(),
   posY: z.number().optional(),
+  velocityX: z.number().min(-10).max(10).optional(),
+  velocityY: z.number().min(-10).max(10).optional(),
+  velocityAt: nullableInt.optional(),
+  velocityStopAt: nullableInt.optional(),
   goalId: z.string().nullable().optional(),
   okrId: z.string().nullable().optional(),
   krId: z.string().nullable().optional(),
@@ -155,6 +169,10 @@ export const taskCreate = defineCommand({
       manualQuadrant,
       posX,
       posY,
+      velocityX: input.velocityX ?? 0,
+      velocityY: input.velocityY ?? 0,
+      velocityAt: input.velocityAt ?? null,
+      velocityStopAt: input.velocityStopAt ?? null,
       goalId: input.goalId,
       okrId: input.okrId,
       krId: input.krId,

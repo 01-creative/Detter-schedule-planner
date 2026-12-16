@@ -201,42 +201,46 @@ export function CaptureComposer({
     [value, goals, tweaks, variant, onSaved, toast],
   );
 
-  const confirmBatch = useCallback(async () => {
-    if (!batch || busyRef.current) return;
-    const t0 = captureStart();
-    busyRef.current = true;
-    setBusy(true);
+  const confirmBatch = useCallback(
+    async (edited: string[]) => {
+      const lines = edited.map((line) => line.trim()).filter((line) => line.length > 0);
+      if (lines.length === 0 || busyRef.current) return;
+      const t0 = captureStart();
+      busyRef.current = true;
+      setBusy(true);
 
-    try {
-      const drafts = batch.map((line) => ({
-        rawText: line,
-        parsed: parseQuickCapture(line, {
-          goals: goals.map((goal) => ({ id: goal.id, title: goal.title })),
-        }),
-      }));
-      const result = await saveCaptureBatch(drafts, variant === "mobile" ? "mobile" : "manual");
-      captureEnd(t0, "batch");
+      try {
+        const drafts = lines.map((line) => ({
+          rawText: line,
+          parsed: parseQuickCapture(line, {
+            goals: goals.map((goal) => ({ id: goal.id, title: goal.title })),
+          }),
+        }));
+        const result = await saveCaptureBatch(drafts, variant === "mobile" ? "mobile" : "manual");
+        captureEnd(t0, "batch");
 
-      if (result.saved > 0) {
-        clearDraft();
-        setValue("");
-        onSaved(result.saved, "save");
+        if (result.saved > 0) {
+          clearDraft();
+          setValue("");
+          onSaved(result.saved, "save");
+        }
+        if (result.failedAt !== null) {
+          toast({
+            title: `写到第 ${result.failedAt + 1} 条时出错了`,
+            description: `前 ${result.saved} 条已保存，剩下的请再粘一次`,
+            tone: "danger",
+            duration: 5000,
+          });
+        }
+        setBatch(null);
+      } finally {
+        busyRef.current = false;
+        setBusy(false);
+        inputRef.current?.focus();
       }
-      if (result.failedAt !== null) {
-        toast({
-          title: `写到第 ${result.failedAt + 1} 条时出错了`,
-          description: `前 ${result.saved} 条已保存，剩下的请再粘一次`,
-          tone: "danger",
-          duration: 5000,
-        });
-      }
-      setBatch(null);
-    } finally {
-      busyRef.current = false;
-      setBusy(false);
-      inputRef.current?.focus();
-    }
-  }, [batch, goals, variant, onSaved, toast]);
+    },
+    [goals, variant, onSaved, toast],
+  );
 
   const onKeyDown = useCallback(
     (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -365,7 +369,7 @@ export function CaptureComposer({
             pieces={batch}
             goals={goals}
             busy={busy}
-            onConfirm={() => void confirmBatch()}
+            onConfirm={(edited) => void confirmBatch(edited)}
             onCancel={() => setBatch(null)}
           />
         ) : draft ? (

@@ -1,20 +1,24 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import {
+  Activity,
   CalendarClock,
   Check,
   Circle,
   ListChecks,
   Plus,
+  Square,
   Trash2,
   X,
 } from "lucide-react";
 import type { Course, Goal, Quadrant, Task } from "@detter/shared";
-import { QUADRANT_META, QUADRANT_ORDER, shortId } from "@detter/shared";
+import { QUADRANT_META, QUADRANT_ORDER, clearMotion, releaseStop, shortId } from "@detter/shared";
 import { Badge, Button, Input, Sheet, Switch, Textarea, cn } from "@detter/ui";
 import { formatDateLabel, formatRelative } from "@/lib/format";
 import { TagField } from "./TagField";
 import { taskNumber } from "@/lib/task-label";
+import { fromDatetimeLocalValue, toDatetimeLocalValue } from "./datetime-input";
+import { buildMotionDetail } from "./motion-view";
 
 /**
  * 任务详情面板。
@@ -29,29 +33,15 @@ export interface TaskDetailPanelProps {
   /** 课程用于两件事：解析 `course:<id>` 绑定、给圆点/卡片上色 */
   courses: Course[];
   side: "bottom" | "right";
+  /** 平面时钟（有运动任务时每秒刷新）；不传则每次渲染取 Date.now() */
+  now?: number;
+  /** 运动点此刻所在象限（按有效位置算）；不传则用 task.quadrant */
+  effectiveQuadrant?: Quadrant | null;
   onClose: () => void;
   onPatch: (task: Task, patch: Partial<Task>) => void;
   onToggleDone: (task: Task) => void;
   onMoveQuadrant: (task: Task, quadrant: Quadrant) => void;
   onRequestDelete: (task: Task) => void;
-}
-
-function pad(value: number): string {
-  return String(value).padStart(2, "0");
-}
-
-/** 时间戳 → datetime-local 的本地字符串 */
-function toInputValue(ts: number | null): string {
-  if (ts === null) return "";
-  const date = new Date(ts);
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
-}
-
-/** datetime-local 的字符串 → 本地时间戳；空串表示清空 */
-function fromInputValue(value: string): number | null {
-  if (!value) return null;
-  const ts = new Date(value).getTime();
-  return Number.isFinite(ts) ? ts : null;
 }
 
 const FIELD =
@@ -62,6 +52,8 @@ export function TaskDetailPanel({
   goals,
   courses,
   side,
+  now = Date.now(),
+  effectiveQuadrant = null,
   onClose,
   onPatch,
   onToggleDone,
@@ -125,14 +117,23 @@ export function TaskDetailPanel({
   if (!task) return null;
   const done = task.status === "done";
   const activeGoals = goals.filter((goal) => goal.status === "active");
+  const currentQuadrant = effectiveQuadrant ?? task.quadrant;
+  const motion = buildMotionDetail(task, now);
+  const showMotion = motion.moving || task.velocityStopAt !== null;
 
   return (
     <Sheet
       open
       onOpenChange={handleOpenChange}
       side={side}
-      title={task ? (Number(task.seq ?? 0) > 0 ? `${taskNumber(task)} · 任务详情` : "任务详情") : "任务详情"}
-      description="拖动平面上的圆点调整位置；双击圆点切换完成。"
+      title={
+        task
+          ? Number(task.seq ?? 0) > 0
+            ? `${taskNumber(task)} · 任务详情`
+            : "任务详情"
+          : "任务详情"
+      }
+      description="拖动圆点调整位置；双击圆点切换完成；Ctrl 拖圆点设置运动矢量。"
       footer={
         <div className="flex items-center gap-2">
           <Button
@@ -191,27 +192,27 @@ export function TaskDetailPanel({
             <Field label="开始">
               <input
                 type="datetime-local"
-                value={toInputValue(task.startAt)}
+                value={toDatetimeLocalValue(task.startAt)}
                 aria-label="开始时间"
-                onChange={(event) => patch({ startAt: fromInputValue(event.target.value) })}
+                onChange={(event) => patch({ startAt: fromDatetimeLocalValue(event.target.value) })}
                 className={FIELD}
               />
             </Field>
             <Field label="结束">
               <input
                 type="datetime-local"
-                value={toInputValue(task.endAt)}
+                value={toDatetimeLocalValue(task.endAt)}
                 aria-label="结束时间"
-                onChange={(event) => patch({ endAt: fromInputValue(event.target.value) })}
+                onChange={(event) => patch({ endAt: fromDatetimeLocalValue(event.target.value) })}
                 className={FIELD}
               />
             </Field>
             <Field label="截止">
               <input
                 type="datetime-local"
-                value={toInputValue(task.dueAt)}
+                value={toDatetimeLocalValue(task.dueAt)}
                 aria-label="截止时间"
-                onChange={(event) => patch({ dueAt: fromInputValue(event.target.value) })}
+                onChange={(event) => patch({ dueAt: fromDatetimeLocalValue(event.target.value) })}
                 className={FIELD}
               />
             </Field>
@@ -237,7 +238,7 @@ export function TaskDetailPanel({
           <SectionTitle>象限</SectionTitle>
           <div className="mt-2 grid grid-cols-2 gap-1.5" role="group" aria-label="所在象限">
             {QUADRANT_ORDER.map((quadrant) => {
-              const active = task.quadrant === quadrant;
+              const active = currentQuadrant === quadrant;
               return (
                 <button
                   key={quadrant}
@@ -377,6 +378,95 @@ export function TaskDetailPanel({
             <p className="mt-1 text-micro text-ink-300">把任务拆成几小步，开始就没那么难。</p>
           )}
         </section>
+
+        {showMotion && (
+          <section aria-label="运动矢量" data-motion-section="">
+            <SectionTitle icon={<Activity className="size-3.5" aria-hidden="true" />}>
+              运动矢量
+            </SectionTitle>
+            <div className="mt-2 space-y-2.5 rounded-lg border border-border bg-surface-sunken/40 p-3">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
+                <span
+                  data-motion-status={
+                    motion.active ? "moving" : motion.stop?.reached ? "stopped" : "still"
+                  }
+                >
+                  <Badge tone={motion.active ? "accent" : "neutral"} dot>
+                    {motion.active ? "运动中" : motion.stop?.reached ? "已停止" : "静止"}
+                  </Badge>
+                </span>
+                <span className="text-caption text-ink-700" data-motion-speed="">
+                  {motion.speedLine}
+                </span>
+              </div>
+
+              <p className="flex flex-wrap items-baseline gap-x-2 text-caption text-ink-700">
+                <span className="text-micro text-ink-500">方向</span>
+                <span data-motion-direction="">{motion.directionLine}</span>
+              </p>
+
+              <div>
+                <p className="text-micro text-ink-500">未来关键节点</p>
+                {motion.milestones.length > 0 ? (
+                  <ul className="mt-1 space-y-1" data-motion-milestones="">
+                    {motion.milestones.map((milestone) => (
+                      <li
+                        key={milestone.key}
+                        data-milestone-row={milestone.minutes}
+                        className="flex items-baseline justify-between gap-2 text-caption text-ink-700"
+                      >
+                        <span>{milestone.label}</span>
+                        <span className="tabular text-ink-500">{milestone.target}</span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : motion.milestonesHint ? (
+                  <p className="mt-1 text-caption text-ink-500" data-motion-empty="">
+                    {motion.milestonesHint}
+                  </p>
+                ) : null}
+              </div>
+
+              {motion.stop && (
+                <p
+                  className="flex items-start gap-1.5 rounded-md bg-surface-solid px-2.5 py-1.5 text-caption text-ink-700"
+                  data-motion-stop-line=""
+                >
+                  <Square
+                    className="mt-1 size-2.5 shrink-0 fill-current text-accent"
+                    aria-hidden="true"
+                  />
+                  <span>{motion.stop.line}</span>
+                </p>
+              )}
+              {!motion.stop && motion.boundary && (
+                <p className="text-micro text-ink-500" data-motion-boundary-line="">
+                  {motion.boundary.text}
+                </p>
+              )}
+
+              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => onPatch(task, clearMotion(task, Date.now()))}
+                  leftIcon={<X className="size-3.5" aria-hidden="true" />}
+                >
+                  清除矢量
+                </Button>
+                {task.velocityStopAt !== null && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => onPatch(task, releaseStop(task, Date.now()))}
+                  >
+                    取消中止点
+                  </Button>
+                )}
+              </div>
+            </div>
+          </section>
+        )}
       </div>
     </Sheet>
   );

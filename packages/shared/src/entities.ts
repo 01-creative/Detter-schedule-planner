@@ -18,12 +18,7 @@ import { z } from "zod";
 
 export const QUADRANTS = [1, 2, 3, 4] as const;
 export type Quadrant = (typeof QUADRANTS)[number];
-export const QuadrantSchema = z.union([
-  z.literal(1),
-  z.literal(2),
-  z.literal(3),
-  z.literal(4),
-]);
+export const QuadrantSchema = z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]);
 
 export const TASK_KINDS = ["task", "event"] as const;
 export const TaskKindSchema = z.enum(TASK_KINDS);
@@ -84,7 +79,6 @@ export type PomodoroKind = z.infer<typeof PomodoroKindSchema>;
 export const MIND_NODE_KINDS = ["idea", "goal", "task", "kr", "note"] as const;
 export const MindNodeKindSchema = z.enum(MIND_NODE_KINDS);
 export type MindNodeKind = z.infer<typeof MindNodeKindSchema>;
-
 
 /* -------------------------------------------------------------------------- */
 /*                                 同步基座                                    */
@@ -162,6 +156,23 @@ export const TaskSchema = z.object({
    */
   posX: z.number().min(0).max(1).default(0.44),
   posY: z.number().min(0).max(1).default(0.44),
+  /**
+   * 运动矢量：让一个点随时间在平面上自然移动（例如越来越重要）。
+   *
+   * - velocityX / velocityY：单位「平面坐标 / 小时」。x 向右为正（更紧急），
+   *   y 向下为正（更不重要）；±10 足够 6 分钟穿过整个平面，再快没有意义。
+   * - velocityAt：锚点时刻（ms）。posX/posY 表示**这一刻**的位置，之后按速度线性移动；
+   *   null 表示没有锚点（视为静止）。
+   * - velocityStopAt：中止时刻（ms，可空）。到点后停在按速度算出的终点，不再移动。
+   *
+   * 为什么要三个字段而不是直接改 posX/posY：位置是时间函数，库里只存锚点与速度——
+   * 否则每次渲染都要写库，而且离线的设备没法算出同一个位置。
+   * 显示位置统一由 `motion.ts` 的 `effectivePosition(task, now)` 计算。
+   */
+  velocityX: z.number().min(-10).max(10).default(0),
+  velocityY: z.number().min(-10).max(10).default(0),
+  velocityAt: z.number().int().nonnegative().nullable().default(null),
+  velocityStopAt: z.number().int().nonnegative().nullable().default(null),
   goalId: z.string().nullable().default(null),
   okrId: z.string().nullable().default(null),
   krId: z.string().nullable().default(null),
@@ -275,7 +286,16 @@ export const ParsedDraftSchema = z.object({
   matches: z
     .array(
       z.object({
-        kind: z.enum(["date", "time", "duration", "tag", "goal", "quadrant", "location", "recurrence"]),
+        kind: z.enum([
+          "date",
+          "time",
+          "duration",
+          "tag",
+          "goal",
+          "quadrant",
+          "location",
+          "recurrence",
+        ]),
         text: z.string(),
         start: z.number().int(),
         end: z.number().int(),
@@ -447,7 +467,14 @@ export type MindNodeInput = z.input<typeof MindNodeSchema>;
  * - 每周作业 → 一条 Task（taskId 回指），同上。
  * 也就是说：**课程是「计划」，Task 是「日程」**，两边靠 id 关联，Task 永远是权威的日程载体。
  */
-export const ASSESSMENT_KINDS = ["homework", "project", "exam", "quiz", "attendance", "other"] as const;
+export const ASSESSMENT_KINDS = [
+  "homework",
+  "project",
+  "exam",
+  "quiz",
+  "attendance",
+  "other",
+] as const;
 export const AssessmentKindSchema = z.enum(ASSESSMENT_KINDS);
 export type AssessmentKind = z.infer<typeof AssessmentKindSchema>;
 
@@ -469,7 +496,11 @@ export const CourseSchema = z.object({
   credits: z.number().min(0).max(50).nullable().default(null),
   color: z.string().default("#6366F1"),
   /** 学期第 1 周周一的日期，YYYY-MM-DD；为空时回落到设置里的全局学期起点 */
-  semesterStart: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().default(null),
+  semesterStart: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .nullable()
+    .default(null),
   /** 这门课是否每周都有作业：用于「这周还没记作业」的遗漏判定与周日提醒 */
   weeklyHomework: z.boolean().default(false),
   note: z.string().default(""),

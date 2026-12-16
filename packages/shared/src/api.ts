@@ -1,5 +1,11 @@
 import { z } from "zod";
-import { CaptureSourceSchema, KpiPeriodSchema, OkrPeriodSchema, QuadrantSchema, TASK_STATUSES } from "./entities.ts";
+import {
+  CaptureSourceSchema,
+  KpiPeriodSchema,
+  OkrPeriodSchema,
+  QuadrantSchema,
+  TASK_STATUSES,
+} from "./entities.ts";
 
 /**
  * HTTP / MCP 接口契约（v1）。
@@ -282,3 +288,142 @@ export const HealthSchema = z.object({
   db: z.enum(["ok", "error"]),
 });
 export type Health = z.infer<typeof HealthSchema>;
+
+/* -------------------------------------------------------------------------- */
+/*                          AI 对话面板（右侧助手）                              */
+/* -------------------------------------------------------------------------- */
+
+export const AI_CHAT_PROVIDERS = ["deepseek", "openai"] as const;
+export const AiChatProviderSchema = z.enum(AI_CHAT_PROVIDERS);
+export type AiChatProvider = z.infer<typeof AiChatProviderSchema>;
+
+/**
+ * 两个厂商的默认端点与模型（前后端共用：后端据此解析生效配置，前端据此显示占位符）。
+ * 都走 OpenAI 兼容的 /chat/completions 协议，只差 baseUrl 与默认模型。
+ */
+export const AI_CHAT_PROVIDER_DEFAULTS: Record<AiChatProvider, { baseUrl: string; model: string }> =
+  {
+    deepseek: { baseUrl: "https://api.deepseek.com", model: "deepseek-chat" },
+    openai: { baseUrl: "https://api.openai.com/v1", model: "gpt-4o-mini" },
+  };
+
+/** 预设 id 的前后端唯一清单；提示词正文只放在服务端，前端只做展示。 */
+export const AI_CHAT_PRESET_IDS = ["add-task", "triage-inbox", "plan-today", "free"] as const;
+export const AiChatPresetIdSchema = z.enum(AI_CHAT_PRESET_IDS);
+export type AiChatPresetId = z.infer<typeof AiChatPresetIdSchema>;
+
+export const DEFAULT_AI_CHAT_PRESET = "add-task" satisfies AiChatPresetId;
+
+/** 服务端与前端共用的请求上限；前端压缩图片时也按这些值兜底。 */
+export const AI_CHAT_LIMITS = {
+  maxMessages: 40,
+  maxMessageChars: 8_000,
+  maxImages: 4,
+  maxImagesPerMessage: 4,
+  /** 全局限流是 1MB，给信封与其它字段留 100KB 余量 */
+  maxRequestBytes: 900 * 1024,
+  maxImageDataUrlChars: 900 * 1024,
+  maxHintChars: 200,
+} as const;
+
+/**
+ * 图片只接受 data URL（浏览器先压缩再上传）。
+ * 不接受 http(s) 地址：服务端不替客户端抓取任意外链，避免放大成 SSRF。
+ */
+export const AiChatImageDataUrlSchema = z
+  .string()
+  .max(AI_CHAT_LIMITS.maxImageDataUrlChars)
+  .regex(
+    /^data:image\/(?:png|jpe?g|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/,
+    "图片必须是 data:image/...;base64 格式",
+  );
+
+export const AiChatMessageSchema = z
+  .object({
+    role: z.enum(["user", "assistant"]),
+    content: z.string().max(AI_CHAT_LIMITS.maxMessageChars),
+    /** data URL；只在当前轮用户消息里生效，历史图片由客户端省略以控制请求体大小 */
+    images: z.array(AiChatImageDataUrlSchema).max(AI_CHAT_LIMITS.maxImagesPerMessage).optional(),
+  })
+  .superRefine((message, ctx) => {
+    if (
+      message.role === "user" &&
+      message.content.trim().length === 0 &&
+      (message.images?.length ?? 0) === 0
+    ) {
+      ctx.addIssue({ code: "custom", message: "用户消息至少要有文字或一张图片" });
+    }
+  });
+export type AiChatMessageInput = z.infer<typeof AiChatMessageSchema>;
+
+export const AiChatRequestSchema = z
+  .object({
+    /** 未知预设由服务端回退到默认预设（见 services/aiChat/prompt.ts） */
+    preset: z.string().min(1).max(60).default(DEFAULT_AI_CHAT_PRESET),
+    messages: z.array(AiChatMessageSchema).min(1).max(AI_CHAT_LIMITS.maxMessages),
+    /** 客户端附带的一句补充说明（可选），会被放在预设指令之后 */
+    hint: z.string().max(AI_CHAT_LIMITS.maxHintChars).optional(),
+  })
+  .superRefine((value, ctx) => {
+    const imageCount = value.messages.reduce(
+      (sum, message) => sum + (message.images?.length ?? 0),
+      0,
+    );
+    if (imageCount > AI_CHAT_LIMITS.maxImages) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["messages"],
+        message: `一次最多附带 ${AI_CHAT_LIMITS.maxImages} 张图片`,
+      });
+    }
+  });
+export type AiChatRequest = z.infer<typeof AiChatRequestSchema>;
+
+export const AiChatToolCallSchema = z.object({
+  name: z.string(),
+  args: z.unknown(),
+  ok: z.boolean(),
+  resultPreview: z.string(),
+});
+export type AiChatToolCall = z.infer<typeof AiChatToolCallSchema>;
+
+export const AiChatResponseSchema = z.object({
+  message: z.object({
+    role: z.literal("assistant"),
+    content: z.string(),
+  }),
+  toolCalls: z.array(AiChatToolCallSchema),
+  model: z.string(),
+});
+export type AiChatResponse = z.infer<typeof AiChatResponseSchema>;
+
+export const AiChatPresetMetaSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  description: z.string(),
+  /** 图标名由前端映射成组件；服务端只给稳定标识 */
+  icon: z.string(),
+  default: z.boolean(),
+});
+export type AiChatPresetMeta = z.infer<typeof AiChatPresetMetaSchema>;
+
+/**
+ * 非敏感配置：只告诉前端「有没有配密钥、当前生效用什么」。
+ * 真实密钥永远不会经过 HTTP 响应。
+ */
+export const AiChatConfigSchema = z.object({
+  provider: AiChatProviderSchema,
+  baseUrl: z.string(),
+  model: z.string(),
+  /** 用户显式填写的覆盖值；null 表示使用 provider 默认值 */
+  customBaseUrl: z.string().nullable(),
+  customModel: z.string().nullable(),
+  keyConfigured: z.boolean(),
+  presets: z.array(AiChatPresetMetaSchema),
+  limits: z.object({
+    maxImages: z.number().int(),
+    maxMessages: z.number().int(),
+    maxRequestBytes: z.number().int(),
+  }),
+});
+export type AiChatConfig = z.infer<typeof AiChatConfigSchema>;

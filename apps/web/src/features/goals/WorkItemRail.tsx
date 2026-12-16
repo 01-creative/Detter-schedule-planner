@@ -1,15 +1,12 @@
-import { useCallback, useMemo, useState } from "react";
+import { Fragment, useCallback, useMemo, useState } from "react";
 import { Layers, Plus, Target } from "lucide-react";
-import type { Goal, Task } from "@detter/shared";
+import { effectivePosition, hasMotion, type Goal, type Task } from "@detter/shared";
 import { Button, Dialog, Input, cn, useToast } from "@detter/ui";
 import { ConfirmDialog } from "@/components/common/ConfirmDialog";
 import { useUIStore } from "@/stores/ui";
 import { courseIdFromTags } from "@/lib/task-color";
 import { useAllCourses, useBoardGoals, useBoardTasks } from "@/features/quadrant/queries";
-import {
-  nextFreePlanePosition,
-  resolveTaskPoint,
-} from "@/features/quadrant/geometry";
+import { nextFreePlanePosition, resolveTaskPoint } from "@/features/quadrant/geometry";
 import {
   createTask,
   patchTask,
@@ -18,7 +15,8 @@ import {
   setTaskGoal,
 } from "@/features/quadrant/task-actions";
 import { WorkItemCard } from "./WorkItemCard";
-import { sortWorkItems } from "./work-items";
+import { isFinished, sortWorkItems } from "./work-items";
+import { useNow } from "@/lib/use-now";
 
 /**
  * 右侧「工作项」栏。
@@ -45,10 +43,13 @@ export function WorkItemRail({ onCollapse, embedded = false, className }: WorkIt
   const courses = useAllCourses();
   const { toast } = useToast();
   const coursesById = useMemo(() => new Map(courses.map((c) => [c.id, c])), [courses]);
-  const courseOf = useCallback((task: Task) => {
-    const id = courseIdFromTags(task.tags);
-    return id ? (coursesById.get(id) ?? null) : null;
-  }, [coursesById]);
+  const courseOf = useCallback(
+    (task: Task) => {
+      const id = courseIdFromTags(task.tags);
+      return id ? (coursesById.get(id) ?? null) : null;
+    },
+    [coursesById],
+  );
 
   const setGoalPanelOpen = useUIStore((state) => state.setGoalPanelOpen);
   const setRailDrawerOpen = useUIStore((state) => state.setGoalRailDrawerOpen);
@@ -62,14 +63,22 @@ export function WorkItemRail({ onCollapse, embedded = false, className }: WorkIt
 
   const goalsById = useMemo(() => new Map(goals.map((goal) => [goal.id, goal])), [goals]);
   const ordered = useMemo(() => sortWorkItems(tasks), [tasks]);
-  const allPoints = useMemo(() => tasks.map((task) => resolveTaskPoint(task)), [tasks]);
+  /** 有运动点时让右栏的读数跟着走（无运动点时仍是 30 秒一跳，避免无谓重算） */
+  const hasMovingTask = useMemo(() => tasks.some((task) => hasMotion(task)), [tasks]);
+  const now = useNow(hasMovingTask ? 1000 : 30_000);
+  const pointNow = useMemo(() => {
+    const map = new Map<string, { x: number; y: number }>();
+    for (const task of tasks) map.set(task.id, effectivePosition(task, now));
+    return map;
+  }, [tasks, now]);
+  const allPoints = useMemo(
+    () => tasks.map((task) => pointNow.get(task.id) ?? resolveTaskPoint(task)),
+    [tasks, pointNow],
+  );
 
   /* --------------------------------- 打开 --------------------------------- */
 
-  const openTaskDetail = useCallback(
-    (task: Task) => setDetailTaskId(task.id),
-    [setDetailTaskId],
-  );
+  const openTaskDetail = useCallback((task: Task) => setDetailTaskId(task.id), [setDetailTaskId]);
 
   const openCoordinateDialog = useCallback(
     (task: Task) => setCoordTaskId(task.id),
@@ -147,9 +156,7 @@ export function WorkItemRail({ onCollapse, embedded = false, className }: WorkIt
   /* --------------------------------- 渲染 --------------------------------- */
 
   const activeGoals = goals.filter((goal) => goal.status === "active");
-  const linkTargetGoal = goalTarget?.goalId
-    ? (goalsById.get(goalTarget.goalId) ?? null)
-    : null;
+  const linkTargetGoal = goalTarget?.goalId ? (goalsById.get(goalTarget.goalId) ?? null) : null;
 
   return (
     <div
@@ -209,20 +216,38 @@ export function WorkItemRail({ onCollapse, embedded = false, className }: WorkIt
         )}
       >
         <ul aria-label="工作项列表" className="space-y-1.5 pb-40">
-          {ordered.map((task) => (
-            <WorkItemCard
-              key={task.id}
-              task={task}
-              goal={task.goalId ? (goalsById.get(task.goalId) ?? null) : null}
-    course={courseOf(task)}
-              onOpen={openTaskDetail}
-              onOpenCoordinates={openCoordinateDialog}
-              onSetColor={changeColor}
-              onToggleDone={toggleDone}
-              onDelete={setDeleteTarget}
-              onLinkGoal={setGoalTarget}
-            />
-          ))}
+          {ordered.map((task, index) => {
+            // 已完成/已放弃统一沉底（见 sortWorkItems），在第一条完成项前加一条分隔
+            const startsFinished =
+              isFinished(task) && (index === 0 || !isFinished(ordered[index - 1]!));
+            return (
+              <Fragment key={task.id}>
+                {startsFinished && (
+                  <li
+                    role="separator"
+                    aria-label="已完成"
+                    className="flex items-center gap-2 pt-2 pb-0.5 text-micro text-ink-300"
+                  >
+                    <span className="h-px flex-1 bg-border" aria-hidden="true" />
+                    已完成
+                    <span className="h-px flex-1 bg-border" aria-hidden="true" />
+                  </li>
+                )}
+                <WorkItemCard
+                  task={task}
+                  point={pointNow.get(task.id)}
+                  goal={task.goalId ? (goalsById.get(task.goalId) ?? null) : null}
+                  course={courseOf(task)}
+                  onOpen={openTaskDetail}
+                  onOpenCoordinates={openCoordinateDialog}
+                  onSetColor={changeColor}
+                  onToggleDone={toggleDone}
+                  onDelete={setDeleteTarget}
+                  onLinkGoal={setGoalTarget}
+                />
+              </Fragment>
+            );
+          })}
         </ul>
 
         {!loading && ordered.length === 0 && (
@@ -281,9 +306,7 @@ export function WorkItemRail({ onCollapse, embedded = false, className }: WorkIt
         }}
         title="关联目标"
         description={
-          goalTarget
-            ? `把「${goalTarget.title}」挂到一个目标上；也可以就地解除关联。`
-            : undefined
+          goalTarget ? `把「${goalTarget.title}」挂到一个目标上；也可以就地解除关联。` : undefined
         }
         size="sm"
         footer={

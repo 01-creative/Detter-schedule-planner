@@ -123,4 +123,14 @@ describe("WorkItemCard", () => {
     const item = container.querySelector("[data-work-item='task-1']");
     expect(item?.getAttribute("data-quadrant")).toBe("1");
   });
+
+  it("运动点：传入当前位置时读数与象限跟着走（不是库里的旧锚点）", () => {
+    // 库里的锚点在 Q1，但当前位置已经滑到左下角（Q4）
+    const { container } = renderCard(makeTask({ posX: 0.72, posY: 0.2 }), {
+      point: { x: 0.2, y: 0.8 },
+    });
+    expect(screen.getByText("紧急 0.20 · 重要 0.20")).toBeInTheDocument();
+    const item = container.querySelector("[data-work-item='task-1']");
+    expect(item?.getAttribute("data-quadrant")).toBe("4");
+  });
 });

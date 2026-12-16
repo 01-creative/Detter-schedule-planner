@@ -2,32 +2,55 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import type { FocusEvent as ReactFocusEvent, MouseEvent as ReactMouseEvent } from "react";
 import type { Goal, Quadrant, Task } from "@detter/shared";
-import { QUADRANT_META } from "@detter/shared";
+import {
+  QUADRANT_META,
+  arrivalMsForPoint,
+  effectivePosition,
+  hasMotion,
+  reanchorAfterDrag,
+  releaseStop,
+  type MotionPatch,
+} from "@detter/shared";
 import { useToast } from "@detter/ui";
 import { useUIStore } from "@/stores/ui";
 import { ConfirmDialog } from "@/components/common/ConfirmDialog";
 import { createTaskFromGoal } from "@/features/goals/goal-actions";
 import { openGoalDialog } from "@/features/goals/goal-dialog";
 import { useQuadrantDrag } from "./DragProvider";
+import { isHiddenFromPlane } from "@/features/goals/work-items";
 import { useAllCourses, useAllGoals, useBoardTasks } from "./queries";
 import { useIsMobile } from "./useMediaQuery";
 import { computeBoardStats } from "./stats";
 import {
   moveQuadrant,
   nextFreePlanePosition,
+  relocateToQuadrant,
   resolveTaskPoint,
   type MoveDirection,
   type PlanePoint,
 } from "./geometry";
 import { useCoordinateMigration } from "./coord-migration";
-import { buildCellContextMenu, buildTaskContextMenu, type MenuEntry } from "./menu-model";
+import {
+  buildCellContextMenu,
+  buildMotionContextMenu,
+  buildTaskContextMenu,
+  type MenuEntry,
+} from "./menu-model";
 import type { DragPayload, DropTarget } from "./types";
 import { BoardStatsBar } from "./BoardStatsBar";
 import { QuadrantPlane } from "./QuadrantPlane";
 import { ContextMenu } from "./ContextMenu";
 import { CoordinateDialog } from "./CoordinateDialog";
+import { StopAtPointDialog } from "./StopAtPointDialog";
 import { TaskDetailPanel } from "./TaskDetailPanel";
 import { UndoBar, type UndoState } from "./UndoBar";
+import { usePlaneClock } from "./use-plane-clock";
+import {
+  applyEffectivePoints,
+  currentPointOf,
+  defaultStopTimeMs,
+  effectiveQuadrantOf,
+} from "./motion-view";
 import {
   createTask,
   moveTask,
@@ -55,6 +78,23 @@ interface MenuState {
   y: number;
   taskId: string | null;
   point: PlanePoint;
+  kind: "task" | "blank" | "motion";
+}
+
+/** 移动类操作的撤销快照：静止点只记坐标；运动点额外记住速度、锚点与中止点。 */
+type MoveSnapshot = Pick<Task, "posX" | "posY" | "quadrant"> &
+  Partial<Pick<Task, "velocityX" | "velocityY" | "velocityAt" | "velocityStopAt">>;
+
+function snapshotBeforeMove(task: Task): MoveSnapshot {
+  const base: MoveSnapshot = { posX: task.posX, posY: task.posY, quadrant: task.quadrant };
+  if (!hasMotion(task)) return base;
+  return {
+    ...base,
+    velocityX: task.velocityX,
+    velocityY: task.velocityY,
+    velocityAt: task.velocityAt,
+    velocityStopAt: task.velocityStopAt,
+  };
 }
 
 function isTyping(target: EventTarget | null): boolean {
@@ -88,6 +128,16 @@ function fallbackCopy(text: string): boolean {
 
 export function QuadrantBoard() {
   const { data: tasks, loading } = useBoardTasks();
+  /**
+   * 平面时钟：有运动任务时每秒走一次（圆点才跟得上时间），没有时回到 30 秒一次
+   * （只用来让完成超 24 小时的点从平面消失）。静止任务不依赖这个时钟的细粒度。
+   */
+  const hasMovingTasks = useMemo(() => tasks.some((task) => hasMotion(task)), [tasks]);
+  const now = usePlaneClock(hasMovingTasks);
+  const planeTasks = useMemo(
+    () => tasks.filter((task) => !isHiddenFromPlane(task, now)),
+    [tasks, now],
+  );
   const goals = useAllGoals();
   const courses = useAllCourses();
   const { draggingKind, overQuadrant, isClickSuppressed, setDropHandlers } = useQuadrantDrag();
@@ -116,6 +166,12 @@ export function QuadrantBoard() {
   );
   const [undo, setUndo] = useState<UndoState | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Task | null>(null);
+  /** 「在此设置中止点…」对话框：记录点击的任务、坐标与默认到达时间 */
+  const [stopDialog, setStopDialog] = useState<{
+    taskId: string;
+    point: PlanePoint;
+    defaultAtMs: number;
+  } | null>(null);
 
   const tasksRef = useRef(tasks);
   tasksRef.current = tasks;
@@ -126,13 +182,22 @@ export function QuadrantBoard() {
 
   const tasksById = useMemo(() => new Map(tasks.map((task) => [task.id, task])), [tasks]);
   const goalsById = useMemo(() => new Map(goals.map((goal) => [goal.id, goal])), [goals]);
-  const coursesById = useMemo(() => new Map(courses.map((course) => [course.id, course])), [courses]);
+  const coursesById = useMemo(
+    () => new Map(courses.map((course) => [course.id, course])),
+    [courses],
+  );
   goalsByIdRef.current = goalsById;
 
-  const stats = useMemo(() => computeBoardStats(tasks), [tasks]);
+  /**
+   * 统计（象限计数 / Q2 占比）看的是「此刻的有效位置」：
+   * 带速度的点跨过中轴后，角标数字要跟着变，而不是停在锚点所在象限。
+   */
+  const statsTasks = useMemo(() => applyEffectivePoints(planeTasks, now), [planeTasks, now]);
+  const stats = useMemo(() => computeBoardStats(statsTasks, now), [statsTasks, now]);
 
   const detailTask = detailId ? (tasksById.get(detailId) ?? null) : null;
   const coordTask = coordId ? (tasksById.get(coordId) ?? null) : null;
+  const stopTask = stopDialog ? (tasksById.get(stopDialog.taskId) ?? null) : null;
 
   /**
    * 从系统通知点进来时，URL 上带 `?task=<id>`（提醒的 payload 就是这么拼的）。
@@ -223,16 +288,19 @@ export function QuadrantBoard() {
 
   /* ------------------------------- 撤销条 -------------------------------- */
 
-  const showUndo = useCallback((state: Omit<UndoState, "expiresAt">, action: () => Promise<void>) => {
-    if (undoTimer.current) window.clearTimeout(undoTimer.current);
-    undoActionRef.current = action;
-    setUndo({ ...state, expiresAt: Date.now() + 5000 });
-    undoTimer.current = window.setTimeout(() => {
-      undoTimer.current = null;
-      undoActionRef.current = null;
-      setUndo(null);
-    }, 5000);
-  }, []);
+  const showUndo = useCallback(
+    (state: Omit<UndoState, "expiresAt">, action: () => Promise<void>) => {
+      if (undoTimer.current) window.clearTimeout(undoTimer.current);
+      undoActionRef.current = action;
+      setUndo({ ...state, expiresAt: Date.now() + 5000 });
+      undoTimer.current = window.setTimeout(() => {
+        undoTimer.current = null;
+        undoActionRef.current = null;
+        setUndo(null);
+      }, 5000);
+    },
+    [],
+  );
 
   const handleUndo = useCallback(async () => {
     if (undoTimer.current) {
@@ -259,19 +327,26 @@ export function QuadrantBoard() {
   }, []);
 
   const rememberMove = useCallback(
-    (
-      task: Task,
-      before: Pick<Task, "posX" | "posY" | "quadrant">,
-      message: string,
-    ) => {
+    (task: Task, before: MoveSnapshot, message: string) => {
       showUndo({ title: task.title, kind: "move", message }, async () => {
         const current = tasksRef.current.find((entry) => entry.id === task.id);
         if (!current) return;
-        await patchTask(current, {
+        const restore: Partial<Task> = {
           posX: before.posX,
           posY: before.posY,
           quadrant: before.quadrant,
-        });
+        };
+        /*
+         * 运动点：撤销必须把速度、锚点与中止点一起还原。
+         * 只还原坐标会把新锚点留在原地、旧速度继续跑，点会从错误的位置出发。
+         */
+        if (before.velocityAt !== undefined) {
+          restore.velocityX = before.velocityX ?? 0;
+          restore.velocityY = before.velocityY ?? 0;
+          restore.velocityAt = before.velocityAt ?? null;
+          restore.velocityStopAt = before.velocityStopAt ?? null;
+        }
+        await patchTask(current, restore);
         focusTask(task.id);
       });
     },
@@ -300,13 +375,12 @@ export function QuadrantBoard() {
 
   /* --------------------------------- 新建 --------------------------------- */
 
-  const allPoints = useMemo(() => tasks.map((task) => resolveTaskPoint(task)), [tasks]);
+  /* 新建任务的落点避让按有效位置算：别把新点放到运动点「现在」所在的位置上 */
+  const allPoints = useMemo(() => statsTasks.map((task) => resolveTaskPoint(task)), [statsTasks]);
 
   const openInline = useCallback(
     (point?: PlanePoint) => {
-      setInline(
-        point ? { x: point.x, y: point.y } : nextFreePlanePosition(allPoints),
-      );
+      setInline(point ? { x: point.x, y: point.y } : nextFreePlanePosition(allPoints));
     },
     [allPoints],
   );
@@ -338,12 +412,14 @@ export function QuadrantBoard() {
       x: event.clientX,
       y: event.clientY,
       taskId: task.id,
-      point: resolveTaskPoint(task),
+      // 运动点用此刻的位置；右键菜单里的「新建任务」会落在这里
+      point: currentPointOf(task, Date.now()),
+      kind: "task",
     });
   }, []);
 
   const handleLongPress = useCallback((task: Task, x: number, y: number) => {
-    setMenu({ x, y, taskId: task.id, point: resolveTaskPoint(task) });
+    setMenu({ x, y, taskId: task.id, point: currentPointOf(task, Date.now()), kind: "task" });
   }, []);
 
   const handleBlankContextMenu = useCallback(
@@ -353,6 +429,26 @@ export function QuadrantBoard() {
         y: event.clientY,
         taskId: null,
         point,
+        kind: "blank",
+      });
+    },
+    [],
+  );
+
+  /**
+   * 在预测路线上右键：只打开「运动」菜单（设/取消中止点），不混入任务操作。
+   * 同时选中该任务，让它的轨迹与停止标记保持可见。
+   */
+  const handleMotionContextMenu = useCallback(
+    (taskId: string, point: PlanePoint, event: ReactMouseEvent<Element>) => {
+      event.preventDefault();
+      setSelectedId(taskId);
+      setMenu({
+        x: event.clientX,
+        y: event.clientY,
+        taskId,
+        point,
+        kind: "motion",
       });
     },
     [],
@@ -369,12 +465,13 @@ export function QuadrantBoard() {
     if (!menu) return [];
     const task = menu.taskId ? tasksById.get(menu.taskId) : undefined;
     if (!task) return buildCellContextMenu();
+    if (menu.kind === "motion") return buildMotionContextMenu({ task });
     return buildTaskContextMenu({
       task,
       goals,
-      quadrant: task.quadrant,
+      quadrant: effectiveQuadrantOf(task, now),
     });
-  }, [menu, tasksById, goals]);
+  }, [menu, tasksById, goals, now]);
 
   const copyTitle = useCallback(
     async (task: Task) => {
@@ -391,14 +488,22 @@ export function QuadrantBoard() {
 
   const handleMoveTo = useCallback(
     async (task: Task, quadrant: Quadrant) => {
+      if (hasMotion(task)) {
+        const nowMs = Date.now();
+        if (effectiveQuadrantOf(task, nowMs) === quadrant) return;
+        const before = snapshotBeforeMove(task);
+        const current = effectivePosition(task, nowMs);
+        const next = relocateToQuadrant(current.x, current.y, quadrant);
+        // 运动点：从「此刻的位置」搬到目标象限，并把锚点重设到现在，速度保留
+        const updated = await patchTask(task, reanchorAfterDrag(task, next, nowMs));
+        rememberMove(updated, before, `已移到 Q${quadrant} ${QUADRANT_META[quadrant].name}`);
+        focusTask(task.id);
+        return;
+      }
       if (task.quadrant === quadrant) return;
-      const before = { posX: task.posX, posY: task.posY, quadrant: task.quadrant };
+      const before = snapshotBeforeMove(task);
       const updated = await moveTask(task, quadrant);
-      rememberMove(
-        updated,
-        before,
-        `已移到 Q${quadrant} ${QUADRANT_META[quadrant].name}`,
-      );
+      rememberMove(updated, before, `已移到 Q${quadrant} ${QUADRANT_META[quadrant].name}`);
       focusTask(task.id);
     },
     [focusTask, rememberMove],
@@ -414,6 +519,35 @@ export function QuadrantBoard() {
         return;
       }
       if (!task) return;
+
+      if (current && current.kind === "motion") {
+        if (key === "motion-stop") {
+          const nowMs = Date.now();
+          const arrival = arrivalMsForPoint(task, current.point, nowMs);
+          setSelectedId(task.id);
+          setStopDialog({
+            taskId: task.id,
+            point: current.point,
+            defaultAtMs: defaultStopTimeMs(arrival, nowMs),
+          });
+          return;
+        }
+        if (key === "motion-release-stop") {
+          void patchTask(task, releaseStop(task, Date.now()))
+            .then(() => {
+              toast({
+                title: "已取消中止点",
+                description: "点会继续按当前速度移动",
+                tone: "success",
+              });
+            })
+            .catch(() => {
+              toast({ title: "取消中止点失败", description: "请刷新后再试", tone: "danger" });
+            });
+          return;
+        }
+        return;
+      }
 
       if (key === "toggle-done") {
         clearPendingClick();
@@ -476,7 +610,23 @@ export function QuadrantBoard() {
 
   const handleMoveTask = useCallback(
     async (task: Task, point: PlanePoint) => {
-      const before = { posX: task.posX, posY: task.posY, quadrant: task.quadrant };
+      const nowMs = Date.now();
+      if (hasMotion(task)) {
+        /*
+         * 运动点：落点即新锚点（velocityAt = now），速度保留，所以松手后不会跳回旧轨道。
+         * 中止点若还在未来则保留；已经过去的作废（reanchorAfterDrag 负责）。
+         */
+        const current = effectivePosition(task, nowMs);
+        if (Math.abs(current.x - point.x) < 0.001 && Math.abs(current.y - point.y) < 0.001) {
+          return;
+        }
+        const before = snapshotBeforeMove(task);
+        const updated = await patchTask(task, reanchorAfterDrag(task, point, nowMs));
+        rememberMove(updated, before, `已移动「${task.title}」`);
+        setSelectedId(task.id);
+        return;
+      }
+      const before = snapshotBeforeMove(task);
       if (Math.abs(before.posX - point.x) < 0.001 && Math.abs(before.posY - point.y) < 0.001) {
         return;
       }
@@ -485,6 +635,31 @@ export function QuadrantBoard() {
       setSelectedId(task.id);
     },
     [rememberMove],
+  );
+
+  /* ------------------------------ 运动矢量 ------------------------------- */
+
+  const handleSetMotion = useCallback(
+    async (task: Task, patch: MotionPatch) => {
+      try {
+        await patchTask(task, patch);
+        setSelectedId(task.id);
+      } catch {
+        toast({ title: "设置运动矢量失败", description: "请刷新后再试", tone: "danger" });
+      }
+    },
+    [toast],
+  );
+
+  /** 中止点对话框确认：patch 已由 stopAtPoint 算好（见 StopAtPointDialog） */
+  const handleStopConfirm = useCallback(
+    async (task: Task, patch: MotionPatch) => {
+      await patchTask(task, patch);
+      setStopDialog(null);
+      setSelectedId(task.id);
+      toast({ title: "已设置中止点", description: "到点后会停在点击的位置", tone: "success" });
+    },
+    [toast],
   );
 
   const handleDrop = useCallback(
@@ -553,8 +728,10 @@ export function QuadrantBoard() {
           return;
         }
         event.preventDefault();
-        const next = moveQuadrant(selected.quadrant, direction as MoveDirection);
-        if (next !== selected.quadrant) void handleMoveTo(selected, next);
+        // 运动点用此刻所在象限；否则跨过中轴后方向键会从旧象限起算
+        const currentQuadrant = effectiveQuadrantOf(selected, Date.now());
+        const next = moveQuadrant(currentQuadrant, direction as MoveDirection);
+        if (next !== currentQuadrant) void handleMoveTo(selected, next);
         return;
       }
 
@@ -581,7 +758,15 @@ export function QuadrantBoard() {
   const handleCoordinateConfirm = useCallback(
     async (task: Task, posX: number, posY: number) => {
       setPreview(null);
-      await setTaskPosition(task, posX, posY);
+      if (hasMotion(task)) {
+        /*
+         * 运动点设置精确坐标：新坐标成为新锚点（velocityAt = now），
+         * 速度保留、锚点重设到现在——否则下一次 tick 会按旧锚点把点拽回去。
+         */
+        await patchTask(task, reanchorAfterDrag(task, { x: posX, y: posY }, Date.now()));
+      } else {
+        await setTaskPosition(task, posX, posY);
+      }
       setCoordId(null);
       focusTask(task.id);
     },
@@ -593,10 +778,7 @@ export function QuadrantBoard() {
   if (loading || !coordsReady) return <BoardSkeleton />;
 
   return (
-    <div
-      className="flex min-h-0 min-w-0 flex-1 flex-col"
-      onFocusCapture={handleFocusCapture}
-    >
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col" onFocusCapture={handleFocusCapture}>
       <BoardStatsBar
         stats={stats}
         onNewTask={() => openInline()}
@@ -607,7 +789,8 @@ export function QuadrantBoard() {
 
       <div className="mt-3 flex min-h-0 flex-1 flex-col">
         <QuadrantPlane
-          tasks={tasks}
+          tasks={planeTasks}
+          now={now}
           goalsById={goalsById}
           coursesById={coursesById}
           stats={stats}
@@ -624,6 +807,8 @@ export function QuadrantBoard() {
           onBlankContextMenu={handleBlankContextMenu}
           onBlankDoubleClick={handleBlankDoubleClick}
           onMoveTask={handleMoveTask}
+          onSetMotion={handleSetMotion}
+          onMotionContextMenu={handleMotionContextMenu}
           onComposerSubmit={submitInline}
           onComposerCancel={cancelInline}
         />
@@ -641,6 +826,15 @@ export function QuadrantBoard() {
           <span className="text-ink-500">右键空白 = 在该坐标新建</span>
           <span aria-hidden="true">·</span>
           <span>拖动圆点 = 调整坐标</span>
+          {/* 运动矢量是桌面指针交互（Ctrl 拖 / Shift / 右键），窄屏不往提示条里塞 */}
+          <span className="hidden sm:contents">
+            <span aria-hidden="true">·</span>
+            <span className="text-ink-500">Ctrl 拖圆点 = 设运动矢量</span>
+            <span aria-hidden="true">·</span>
+            <span>Shift 看全部</span>
+            <span aria-hidden="true">·</span>
+            <span className="text-ink-500">预测线上右键 = 设中止点</span>
+          </span>
         </p>
       </div>
 
@@ -649,7 +843,7 @@ export function QuadrantBoard() {
         x={menu?.x ?? 0}
         y={menu?.y ?? 0}
         items={menuItems}
-        label={menu?.taskId ? "任务操作" : "平面操作"}
+        label={menu?.kind === "motion" ? "运动预测" : menu?.taskId ? "任务操作" : "平面操作"}
         onSelect={handleMenuSelect}
         onClose={() => setMenu(null)}
       />
@@ -666,11 +860,24 @@ export function QuadrantBoard() {
         }}
       />
 
+      {stopDialog && stopTask && (
+        <StopAtPointDialog
+          key={`${stopDialog.taskId}:${stopDialog.defaultAtMs}`}
+          task={stopTask}
+          point={stopDialog.point}
+          defaultAtMs={stopDialog.defaultAtMs}
+          onClose={() => setStopDialog(null)}
+          onConfirm={handleStopConfirm}
+        />
+      )}
+
       <TaskDetailPanel
         task={detailTask}
         goals={goals}
         courses={courses}
         side={isMobile ? "bottom" : "right"}
+        now={now}
+        effectiveQuadrant={detailTask ? effectiveQuadrantOf(detailTask, now) : null}
         onClose={() => setDetailId(null)}
         onPatch={(task, patch) => {
           void patchTask(task, patch);
@@ -693,9 +900,7 @@ export function QuadrantBoard() {
         }}
         title="删除这条任务？"
         description={
-          deleteTarget
-            ? `「${deleteTarget.title}」会从平面上消失，5 秒内可以撤销。`
-            : undefined
+          deleteTarget ? `「${deleteTarget.title}」会从平面上消失，5 秒内可以撤销。` : undefined
         }
         confirmLabel="删除"
         tone="danger"

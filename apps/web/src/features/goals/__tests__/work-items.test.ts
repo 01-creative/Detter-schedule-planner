@@ -2,7 +2,14 @@ import { describe, expect, it } from "vitest";
 import { TaskSchema } from "@detter/shared";
 import type { Task } from "@detter/shared";
 import { resolveTaskColor, DEFAULT_TASK_COLOR } from "@/lib/task-color";
-import { axisReadout, isOverdue, sortWorkItems } from "../work-items";
+import {
+  axisReadout,
+  DONE_PLANE_TTL_MS,
+  isFinished,
+  isHiddenFromPlane,
+  isOverdue,
+  sortWorkItems,
+} from "../work-items";
 
 /**
  * 右栏「工作项」的纯规则。
@@ -32,6 +39,20 @@ describe("sortWorkItems", () => {
       "early",
       "late",
       "none",
+    ]);
+  });
+
+  it("已完成 / 已放弃的沉到最下面，按完成时间倒序", () => {
+    const active = makeTask({ id: "active", dueAt: 9_000 });
+    const doneOld = makeTask({ id: "doneOld", status: "done", completedAt: 1_000 });
+    const doneNew = makeTask({ id: "doneNew", status: "done", completedAt: 5_000 });
+    const dropped = makeTask({ id: "dropped", status: "dropped", completedAt: 3_000 });
+
+    expect(sortWorkItems([doneOld, active, dropped, doneNew]).map((task) => task.id)).toEqual([
+      "active",
+      "doneNew",
+      "dropped",
+      "doneOld",
     ]);
   });
 
@@ -94,5 +115,46 @@ describe("resolveTaskColor", () => {
   it("空串与纯空格不算颜色，不能盖住目标色", () => {
     const task = makeTask({ color: "   " });
     expect(resolveTaskColor(task, { color: "#0EA5E9" })).toBe("#0EA5E9");
+  });
+});
+
+describe("已完成任务在平面上的 24 小时窗口", () => {
+  const NOW = 100 * DONE_PLANE_TTL_MS;
+
+  it("isFinished：done / dropped 算完成态，其余不算", () => {
+    expect(isFinished(makeTask({ status: "done" }))).toBe(true);
+    expect(isFinished(makeTask({ status: "dropped" }))).toBe(true);
+    expect(isFinished(makeTask({ status: "todo" }))).toBe(false);
+    expect(isFinished(makeTask({ status: "doing" }))).toBe(false);
+  });
+
+  it("完成不足 24 小时：仍留在平面上", () => {
+    const justDone = makeTask({ status: "done", completedAt: NOW - 23 * 60 * 60 * 1000 });
+    expect(isHiddenFromPlane(justDone, NOW)).toBe(false);
+  });
+
+  it("完成满 24 小时：从平面消失（数据本身还在，右栏照常显示）", () => {
+    const oldDone = makeTask({ status: "done", completedAt: NOW - DONE_PLANE_TTL_MS });
+    expect(isHiddenFromPlane(oldDone, NOW)).toBe(true);
+    expect(isHiddenFromPlane(oldDone, NOW - 1)).toBe(false);
+  });
+
+  it("未完成的任务永远不会被隐藏（哪怕很早以前创建）", () => {
+    const oldOpen = makeTask({ status: "todo", createdAt: 1, updatedAt: 1 });
+    expect(isHiddenFromPlane(oldOpen, NOW)).toBe(false);
+  });
+
+  it("已放弃的任务不隐藏：保留痕迹，只淡化", () => {
+    const dropped = makeTask({ status: "dropped", completedAt: 1 });
+    expect(isHiddenFromPlane(dropped, NOW)).toBe(false);
+  });
+
+  it("老数据没有 completedAt 时退回 updatedAt 判断", () => {
+    const legacyDone = makeTask({
+      status: "done",
+      completedAt: null,
+      updatedAt: NOW - DONE_PLANE_TTL_MS,
+    });
+    expect(isHiddenFromPlane(legacyDone, NOW)).toBe(true);
   });
 });

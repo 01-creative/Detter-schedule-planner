@@ -9,6 +9,7 @@ export * from "./commands/index.ts";
 export * from "./courses.ts";
 export * from "./entities.ts";
 export * from "./ids.ts";
+export * from "./motion.ts";
 export * from "./nlp.ts";
 export * from "./quadrant.ts";
 export * from "./reminder-tiers.ts";

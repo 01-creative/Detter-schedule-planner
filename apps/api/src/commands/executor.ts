@@ -18,6 +18,7 @@ import {
   getEntityRow,
   insertEntityStatement,
   listPayloads,
+  nextTaskSeq,
   readPayload,
   updateEntityStatement,
   validateEntity,
@@ -142,10 +143,7 @@ function parseOrThrow(entity: EntityName, candidate: Record<string, unknown>): E
  *
  * rev 语义与 REST / 同步一致：新建 rev=1，修改与删除 rev=当前+1。
  */
-async function prepareWrite(
-  ctx: ServerCommandContext,
-  op: EntityOp,
-): Promise<PreparedWrite> {
+async function prepareWrite(ctx: ServerCommandContext, op: EntityOp): Promise<PreparedWrite> {
   const row = await getEntityRow(ctx.db, op.entity, ctx.userId, op.id);
 
   if (op.kind === "create") {
@@ -162,6 +160,12 @@ async function prepareWrite(
       rev: row ? Number(row.rev) + 1 : 1,
       deviceId: ctx.deviceId,
     });
+    // 任务编号 T-N 由服务端分配（与 REST / 同步一致）：MCP create_task、triage_inbox、
+    // add_assignment 等命令层写入也要有编号，否则客户端只能显示 T-?。
+    if (op.entity === "task") {
+      const existingSeq = row ? Number((JSON.parse(row.payload) as EntityPayload).seq ?? 0) : 0;
+      payload.seq = existingSeq > 0 ? existingSeq : await nextTaskSeq(ctx.db, ctx.userId);
+    }
     const statements = [
       row
         ? updateEntityStatement(op.entity, ctx.userId, payload)
@@ -220,21 +224,10 @@ async function prepareWrite(
 }
 
 /** 副作用只落一张表：真正的投递仍由提醒调度器负责（命令层不碰渠道规则）。 */
-function effectStatement(
-  ctx: ServerCommandContext,
-  command: string,
-  effect: Effect,
-): DbStatement {
+function effectStatement(ctx: ServerCommandContext, command: string, effect: Effect): DbStatement {
   return {
     sql: "INSERT INTO command_effects (id, user_id, command, kind, payload, at) VALUES (?, ?, ?, ?, ?, ?)",
-    params: [
-      uuidv7(ctx.now),
-      ctx.userId,
-      command,
-      effect.kind,
-      JSON.stringify(effect),
-      ctx.now,
-    ],
+    params: [uuidv7(ctx.now), ctx.userId, command, effect.kind, JSON.stringify(effect), ctx.now],
   };
 }
 
@@ -313,7 +306,5 @@ export function findRow(
 
 /** 命令是否顺带创建了某实体（MCP 用它判断「课程是不是自动建的」）。 */
 export function createdEntity(result: ServerCommandResult, entity: EntityName): EntityOp | null {
-  return (
-    result.plan.ops.find((op) => op.entity === entity && op.kind === "create") ?? null
-  );
+  return result.plan.ops.find((op) => op.entity === entity && op.kind === "create") ?? null;
 }

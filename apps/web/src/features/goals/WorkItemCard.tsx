@@ -25,6 +25,8 @@ import { axisReadout, isOverdue } from "./work-items";
  */
 export interface WorkItemCardProps {
   task: Task;
+  /** 显示位置（运动点用当前有效位置；不传则用库里的锚点） */
+  point?: { x: number; y: number };
   goal: Goal | null;
   course: Course | null;
   onOpen: (task: Task) => void;
@@ -37,6 +39,7 @@ export interface WorkItemCardProps {
 
 export function WorkItemCard({
   task,
+  point: pointOverride,
   goal,
   course,
   onOpen,
@@ -46,7 +49,7 @@ export function WorkItemCard({
   onDelete,
   onLinkGoal,
 }: WorkItemCardProps) {
-  const point = resolveTaskPoint(task);
+  const point = pointOverride ?? resolveTaskPoint(task);
   const quadrant = quadrantFromPosition(point.x, point.y);
   const color = resolveTaskColor(task, goal, course);
   const done = task.status === "done";
@@ -155,7 +158,9 @@ export function WorkItemCard({
             )}
           >
             {Number(task.seq ?? 0) > 0 && (
-              <span className="tabular mr-1 text-micro font-normal text-ink-400">{taskNumber(task)}</span>
+              <span className="tabular mr-1 text-micro font-normal text-ink-400">
+                {taskNumber(task)}
+              </span>
             )}
             {task.title}
           </button>

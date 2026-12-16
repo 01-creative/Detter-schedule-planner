@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { Task } from "@detter/shared";
-import { QUADRANT_META } from "@detter/shared";
+import { QUADRANT_META, effectivePosition, hasMotion } from "@detter/shared";
 import { Button, Dialog, cn } from "@detter/ui";
 import { quadrantFromPosition } from "./geometry";
 
@@ -32,8 +32,12 @@ export function CoordinateDialog({ task, onClose, onPreview, onConfirm }: Coordi
 
   useEffect(() => {
     if (!task) return;
-    setUrgency(clampPercent(task.posX * 100));
-    setImportance(clampPercent((1 - task.posY) * 100));
+    // 运动点：滑块从「此刻的位置」开始，而不是库里的旧锚点；否则一打开就跳。
+    const point = hasMotion(task)
+      ? effectivePosition(task, Date.now())
+      : { x: task.posX, y: task.posY };
+    setUrgency(clampPercent(point.x * 100));
+    setImportance(clampPercent((1 - point.y) * 100));
   }, [task]);
 
   const posX = urgency / 100;
@@ -96,8 +100,8 @@ export function CoordinateDialog({ task, onClose, onPreview, onConfirm }: Coordi
             }}
           />
           <div className="absolute inset-x-0 top-0 flex h-7 items-center gap-1.5 px-2 text-micro text-ink-500">
-            <span className="size-1.5 rounded-full" style={{ backgroundColor: tone }} />
-            Q{quadrant} {meta.name}
+            <span className="size-1.5 rounded-full" style={{ backgroundColor: tone }} />Q{quadrant}{" "}
+            {meta.name}
           </div>
         </div>
 
@@ -119,6 +123,14 @@ export function CoordinateDialog({ task, onClose, onPreview, onConfirm }: Coordi
         <p className="rounded-md bg-surface-sunken px-2.5 py-2 text-micro text-ink-500">
           保存后落在 Q{quadrant} {meta.name}，坐标 {posX.toFixed(2)} / {posY.toFixed(2)}。
         </p>
+        {hasMotion(task) && (
+          <p
+            className="rounded-md bg-accent-soft/60 px-2.5 py-2 text-micro text-ink-500"
+            data-coord-motion-hint=""
+          >
+            该点正在运动：保存后会把锚点重设到这里的当前时刻，速度保留、方向不变。
+          </p>
+        )}
       </div>
     </Dialog>
   );

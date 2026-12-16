@@ -1,26 +1,10 @@
 import { useState } from "react";
-import {
-  Cloud,
-  Database,
-  Download,
-  Monitor,
-  Moon,
-  RefreshCw,
-  Sun,
-  Trash,
-} from "lucide-react";
+import { Cloud, Database, Download, Monitor, Moon, RefreshCw, Sun, Trash } from "lucide-react";
 import { APP_VERSION } from "@detter/shared";
-import {
-  Badge,
-  Button,
-  Card,
-  Dialog,
-  Switch,
-  cn,
-  useToast,
-} from "@detter/ui";
+import { Badge, Button, Card, Dialog, Switch, cn, useToast } from "@detter/ui";
 import { db } from "@/db";
 import { AISettingsSection } from "@/features/settings/ai";
+import { AiChatSettingsSection } from "@/features/settings/ai/AiChatSettingsSection";
 import { ReminderSettingsSection } from "@/features/settings/reminders";
 import { CourseSettingsSection } from "@/features/courses/CourseSettingsSection";
 import { getDeviceId, getDeviceName, getPlatform } from "@/lib/device";
@@ -88,10 +72,7 @@ export default function SettingsPage() {
   return (
     <div className="mx-auto w-full max-w-3xl space-y-4">
       <header>
-        <PageHeading
-          eyebrow="数据在你的设备上，服务端只是其中一份副本"
-          title="设置"
-        />
+        <PageHeading eyebrow="数据在你的设备上，服务端只是其中一份副本" title="设置" />
       </header>
 
       {/* 第一组也要有标签：否则「同步与数据」看起来是孤儿，而下面的分组又都有 */}
@@ -131,13 +112,20 @@ export default function SettingsPage() {
           </div>
           <div className="rounded-md border border-border bg-surface-sunken px-3 py-2">
             <dt className="text-ink-500">死信</dt>
-            <dd className={cn("numeric mt-0.5 text-body font-strong", dead > 0 ? "text-danger-ink" : "text-ink-900")}>
+            <dd
+              className={cn(
+                "numeric mt-0.5 text-body font-strong",
+                dead > 0 ? "text-danger-ink" : "text-ink-900",
+              )}
+            >
               {dead}
             </dd>
           </div>
           <div className="rounded-md border border-border bg-surface-sunken px-3 py-2">
             <dt className="text-ink-500">上次成功</dt>
-            <dd className="mt-0.5 text-body font-strong text-ink-900">{formatSyncTime(lastSyncAt)}</dd>
+            <dd className="mt-0.5 text-body font-strong text-ink-900">
+              {formatSyncTime(lastSyncAt)}
+            </dd>
           </div>
           <div className="rounded-md border border-border bg-surface-sunken px-3 py-2">
             <dt className="text-ink-500">游标</dt>
@@ -148,7 +136,10 @@ export default function SettingsPage() {
         </dl>
 
         {error && (
-          <p role="status" className="rounded-md bg-warning-soft px-3 py-2 text-caption text-warning-ink">
+          <p
+            role="status"
+            className="rounded-md bg-warning-soft px-3 py-2 text-caption text-warning-ink"
+          >
             {error}
           </p>
         )}
@@ -180,6 +171,7 @@ export default function SettingsPage() {
       </Card>
 
       <SectionLabel className="pt-2">AI 与自动化</SectionLabel>
+      <AiChatSettingsSection />
       <AISettingsSection />
 
       <SectionLabel className="pt-2">提醒与通知</SectionLabel>
@@ -254,11 +246,7 @@ export default function SettingsPage() {
             <p className="text-caption text-ink-900">同步后自动导出备份</p>
             <p className="text-micro text-ink-300">占位开关：T12 接入完整的备份策略</p>
           </div>
-          <Switch
-            checked={autoExport}
-            onCheckedChange={setAutoExport}
-            label="同步后自动导出备份"
-          />
+          <Switch checked={autoExport} onCheckedChange={setAutoExport} label="同步后自动导出备份" />
         </div>
         <div className="flex flex-wrap gap-2">
           <Button
@@ -287,11 +275,11 @@ export default function SettingsPage() {
       <Card className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 className="text-h2 text-ink-900">关于 Detter</h2>
-          <p className="mt-0.5 text-micro text-ink-300">
-            版本 {APP_VERSION} · 本地优先 · 单人使用
-          </p>
+          <p className="mt-0.5 text-micro text-ink-300">版本 {APP_VERSION} · 本地优先 · 单人使用</p>
         </div>
-        <p className="text-micro text-ink-300">四象限 / 目标 / OKR / KPI / 番茄钟 / 捕获 / 导图 / AI 接口</p>
+        <p className="text-micro text-ink-300">
+          四象限 / 目标 / OKR / KPI / 番茄钟 / 捕获 / 导图 / AI 接口
+        </p>
       </Card>
 
       <Dialog

@@ -61,6 +61,16 @@ interface UIState {
   /** 移动端底部「更多」 */
   mobileMoreOpen: boolean;
   setMobileMoreOpen: (open: boolean) => void;
+
+  /**
+   * 右侧 AI 助手抽屉。
+   *
+   * 放全局 store 而不是 AppShell 局部 state：顶栏按钮、移动端标题栏按钮、
+   * 面板自己的关闭按钮与设置入口都要能开合它，三处不在同一棵子树里。
+   */
+  aiPanelOpen: boolean;
+  setAiPanelOpen: (open: boolean) => void;
+  toggleAiPanel: () => void;
 }
 
 export const useUIStore = create<UIState>((set) => ({
@@ -71,8 +81,7 @@ export const useUIStore = create<UIState>((set) => ({
   setNavExpanded: (navExpanded) => set({ navExpanded }),
 
   goalRailCollapsed: false,
-  toggleGoalRailCollapsed: () =>
-    set((state) => ({ goalRailCollapsed: !state.goalRailCollapsed })),
+  toggleGoalRailCollapsed: () => set((state) => ({ goalRailCollapsed: !state.goalRailCollapsed })),
 
   goalRailDrawerOpen: false,
   setGoalRailDrawerOpen: (goalRailDrawerOpen) => set({ goalRailDrawerOpen }),
@@ -88,4 +97,8 @@ export const useUIStore = create<UIState>((set) => ({
 
   mobileMoreOpen: false,
   setMobileMoreOpen: (mobileMoreOpen) => set({ mobileMoreOpen }),
+
+  aiPanelOpen: false,
+  setAiPanelOpen: (aiPanelOpen) => set({ aiPanelOpen }),
+  toggleAiPanel: () => set((state) => ({ aiPanelOpen: !state.aiPanelOpen })),
 }));

@@ -9,14 +9,14 @@
 
 所有可同步实体都有：
 
-| 字段 | 类型 | 说明 |
-| --- | --- | --- |
-| `id` | string | UUIDv7，**客户端生成**，离线也能建 |
-| `createdAt` | number | 毫秒时间戳 |
-| `updatedAt` | number | 毫秒；冲突比较的主依据 |
-| `deletedAt` | number \| null | 软删除标记（墓碑） |
-| `rev` | number | 服务端递增版本，乐观并发 |
-| `deviceId` | string | 最后写入的设备 |
+| 字段        | 类型           | 说明                               |
+| ----------- | -------------- | ---------------------------------- |
+| `id`        | string         | UUIDv7，**客户端生成**，离线也能建 |
+| `createdAt` | number         | 毫秒时间戳                         |
+| `updatedAt` | number         | 毫秒；冲突比较的主依据             |
+| `deletedAt` | number \| null | 软删除标记（墓碑）                 |
+| `rev`       | number         | 服务端递增版本，乐观并发           |
+| `deviceId`  | string         | 最后写入的设备                     |
 
 **为什么用 UUIDv7**：时间有序、可离线生成、SQLite 索引友好。
 
@@ -60,6 +60,7 @@ Setting
 没有外键约束。理由：同步场景下删除是墓碑，外键会阻碍乱序应用；一致性由应用层维护。
 
 **课程 → 日程的唯一约定**：课程是「计划」，Task 是「日程」。
+
 - 上课时段：导入时为每个时段（按周次拆段）建一条带 `rrule` 的 `kind=event` Task，幂等键是标签 `course:<id>` + `slot:<星期-节次-起始周>`；
 - 考核项 / 每周作业：每条记录对应一条真实 Task（`taskId` 回指），标题带 `[课程名]` 前缀，`goalId` 继承课程的 `goalId`。
   因为提醒调度扫的是 `tasks` 表、日历与四象限也只读 Task，没有 Task 的记录只是「计划」，不会出现在日程里。
@@ -71,6 +72,7 @@ Setting
 ### 3.1 Task 与 Event 合一
 
 `kind: "task" | "event"`：
+
 - `task` 有完成态，进四象限；
 - `event` 是时间块（上课、会议），到点即过，不要求打卡。
 
@@ -105,6 +107,28 @@ y = (q1|q2) ? posY*0.5     : 0.5 + posY*0.5
 
 迁移会把换算后重合的点错开（仍在原象限内），标记写库后不再执行。
 
+### 3.3.1 运动矢量 `velocity*`（2026-12-16）
+
+让一个点随时间在平面上自然移动（例如越来越重要）：
+
+```
+velocityX / velocityY   平面坐标 / 小时（x 向右更紧急，y 向下更不重要；±10 封顶）
+velocityAt              锚点时刻 ms；posX/posY 表示这一刻的位置
+velocityStopAt          中止时刻 ms | null；到点后停在计算出的终点
+```
+
+- 位置是时间函数：`pos(t) = posX/posY + v * (min(t, stopAt) - velocityAt)`，再夹到 0..1；
+  统一由 `packages/shared/src/motion.ts` 的 `effectivePosition(task, now)` 计算（纯函数、有单测）。
+- 库里只存锚点与速度，不逐秒写库；拖动运动点、改坐标、移动到其它象限时用 `reanchorAfterDrag` 重设锚点，速度保留。
+- 拖拽尺度：`speedFromDragPx` ≤120px 线性到 0.25/h，超过后对数刻度升到 2/h；时间节点由 `motionMilestones` 按速度从整数档位里挑步长（如 20/40/60 分钟或 12/24/36 小时）。
+- 只增字段、不改投影：老任务缺这些字段时按默认值（0 / null）解析，无需 SQL 迁移。
+
+### 3.3.2 任务编号 `seq`（T-N）
+
+- `tasks.seq` 每个用户独立递增，只增不减；唯一索引 `(user_id, seq) WHERE seq > 0`。
+- 服务端统一分配：REST 新建（`repo/crud.ts`）、同步新建（`sync/engine.ts`）、**命令层新建**（`commands/executor.ts`，覆盖 MCP `create_task`、`triage_inbox`、`add_assignment` 等）三条路径。
+- 客户端新建时 `seq = 0`，同步回包后补上；界面在 `seq > 0` 时显示 `T-N`。
+
 ### 3.4 重复任务：一个系列 + 若干实例
 
 - 系列父任务：`rrule` 有值，`recurrenceId = null`；
@@ -115,12 +139,12 @@ y = (q1|q2) ? posY*0.5     : 0.5 + posY*0.5
 
 ### 3.5 OKR 与 KPI 的边界
 
-| | OKR | KPI |
-| --- | --- | --- |
-| 目的 | 牵引方向（有野心） | 监控健康度（可持续） |
-| 周期 | 周/月/季/年 | 天/周/月 |
-| 进度 | KR 从 start→target 的百分比 | 达标次数 / 目标次数 |
-| 关联 | 挂 Goal 与 Task | 可从番茄钟、任务完成自动聚合 |
+|      | OKR                         | KPI                          |
+| ---- | --------------------------- | ---------------------------- |
+| 目的 | 牵引方向（有野心）          | 监控健康度（可持续）         |
+| 周期 | 周/月/季/年                 | 天/周/月                     |
+| 进度 | KR 从 start→target 的百分比 | 达标次数 / 目标次数          |
+| 关联 | 挂 Goal 与 Task             | 可从番茄钟、任务完成自动聚合 |
 
 一个常见组合：OKR「Q4 提升英语」→ KR「每周 5 次听力」；KPI「每周专注时长 ≥ 10h」由番茄钟自动汇总。
 
@@ -167,6 +191,10 @@ focus.pomodoro           {focusMin, shortBreakMin, longBreakMin, longBreakEvery}
 notify.channels          ["webpush"]
 ai.enabled               boolean
 ai.mcpEnabled            boolean
+ai.chat.provider         "deepseek" | "openai"   应用内 AI 助手（默认 deepseek）
+ai.chat.apiKey           服务端密钥（SECRET_SETTING_KEYS，GET 只回掩码；回传掩码不覆盖）
+ai.chat.baseUrl          可选自定义 Base URL（OpenAI 兼容）
+ai.chat.model            可选模型名（默认 deepseek-chat / gpt-4o-mini）
 mindmap.snapToGrid       boolean   导图「对齐格点」开关（默认 false，关掉不改任何位置）
 mindmap.pinVersion       "pinned-v1"  本地 pinned 迁移的一次性标记
 ```
@@ -185,21 +213,21 @@ courses.homeworkReminder  {enabled:true, weekday:7, time:"20:00"}  每周作业�
 
 为了让 SQL 能过滤，部分实体在表里冗余了少量列，写入时从 payload 派生：
 
-| 表 | 投影列 |
-| --- | --- |
-| `tasks` | status, quadrant, kind, goal_id, start_at, due_at, completed_at, color |
-| `goals` | status, kind, sort_index |
-| `inbox_items` | status, captured_at |
-| `okrs` | period, period_start, status |
-| `key_results` | okr_id |
-| `kpis` | sort_index |
-| `kpi_entries` | kpi_id, date |
-| `pomodoro_sessions` | task_id, started_at |
-| `mind_nodes` | map_id, parent_id, pinned |
-| `courses` | archived, goal_id |
-| `assessments` | course_id, status, kind, due_at |
-| `assignments` | course_id, week_no, status, due_at |
-| `settings` | key（唯一索引 user_id+key） |
+| 表                  | 投影列                                                                 |
+| ------------------- | ---------------------------------------------------------------------- |
+| `tasks`             | status, quadrant, kind, goal_id, start_at, due_at, completed_at, color |
+| `goals`             | status, kind, sort_index                                               |
+| `inbox_items`       | status, captured_at                                                    |
+| `okrs`              | period, period_start, status                                           |
+| `key_results`       | okr_id                                                                 |
+| `kpis`              | sort_index                                                             |
+| `kpi_entries`       | kpi_id, date                                                           |
+| `pomodoro_sessions` | task_id, started_at                                                    |
+| `mind_nodes`        | map_id, parent_id, pinned                                              |
+| `courses`           | archived, goal_id                                                      |
+| `assessments`       | course_id, status, kind, due_at                                        |
+| `assignments`       | course_id, week_no, status, due_at                                     |
+| `settings`          | key（唯一索引 user_id+key）                                            |
 
 **payload 才是权威**：读取时以 payload 为准，投影列只用于 `where/order by`。
 派生函数集中在 `apps/api/src/db/projections.ts`，**任何新增实体都必须同时更新它**。
@@ -209,6 +237,7 @@ courses.homeworkReminder  {enabled:true, weekday:7, time:"20:00"}  每周作业�
 ## 5. 索引与容量
 
 单人 5 年数据量估算：
+
 - 任务 ~ 20/天 × 1800 天 = 36000 行
 - 番茄钟 ~ 6/天 = 10800 行
 - KPI 条目 ~ 5 指标 × 1800 = 9000 行
@@ -231,6 +260,7 @@ kpi_entries(user_id, kpi_id, date)
 ## 6. 数据导出格式
 
 `GET /api/v1/export/json`：
+
 ```json
 {
   "format": "detter-export-v1",

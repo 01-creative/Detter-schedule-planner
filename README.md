@@ -8,23 +8,25 @@
 
 ## 它解决什么问题
 
-| 真实场景 | Detter 的做法 |
-| --- | --- |
+| 真实场景                                         | Detter 的做法                                                |
+| ------------------------------------------------ | ------------------------------------------------------------ |
 | 老师随口说的作业、地址、日期，当时记得，一忙就忘 | `Ctrl/⌘+K` 一句话记下，自动解析时间/地点/标签/目标，进收件箱 |
-| 记了但懒得整理 | 收件箱一键分诊；也可把整包数据交给 AI 让它整理 |
-| 小事和长期目标脱节 | 每条任务可挂目标 / OKR-KR；右侧目标栏常驻 |
-| 不知道今天该干什么 | 四象限（重要 × 紧急）拖一下定位 |
-| 定了目标落不到日常 | 目标可"铺开"成任务；周期目标按 RRULE 自动出现 |
-| 时间投入没反馈 | 番茄钟与任务绑定，自动汇总成 KPI |
-| 想用 AI 但不想被平台绑死 | 带 scope 的 API Key + 19 个 MCP 工具 + 上下文包导出 |
+| 记了但懒得整理                                   | 收件箱一键分诊；也可把整包数据交给 AI 让它整理               |
+| 小事和长期目标脱节                               | 每条任务可挂目标 / OKR-KR；右侧目标栏常驻                    |
+| 不知道今天该干什么                               | 四象限（重要 × 紧急）拖一下定位                              |
+| 定了目标落不到日常                               | 目标可"铺开"成任务；周期目标按 RRULE 自动出现                |
+| 时间投入没反馈                                   | 番茄钟与任务绑定，自动汇总成 KPI                             |
+| 想用 AI 但不想被平台绑死                         | 带 scope 的 API Key + 26 个 MCP 工具 + 上下文包导出          |
 
 ---
 
 ## 功能一览
 
 - **四象限**：双击空白新建、拖拽跨象限、右键菜单、精确坐标、列表/自由双视图
+- **运动矢量**：`Ctrl` 拖圆点赋予方向与速度（线性 + 对数刻度），点随时间移动；虚线预测与自适应时间节点、`Shift` 看全部、预测线右键设中止点
+- **完成归档**：已完成/已放弃项沉到工作栏最下面；完成满 24 小时的圆点从平面消失，记录仍在右栏与详情
 - **目标栏**：一次性 / 周期性 / 模板三类，拖到象限即生成任务
-- **快速捕获**：全局快捷键、解析预览、逐项微调、多行粘贴、断网可写、PWA 分享入口
+- **快速捕获**：全局快捷键、解析预览、逐项微调、多行粘贴（导入预览里可直接改字/合并/拆分/增删）、断网可写、PWA 分享入口
 - **收件箱**：一键分诊、去重提示、冲突提示、批量整理、撤销
 - **日历**：日/周/月/议程，拖拽改期，重复事件"只改这一次 / 此后所有 / 整个系列"
 - **专注**：不会漂移的番茄钟（刷新/切后台都准）、与任务绑定、提示音
@@ -33,19 +35,20 @@
 - **复盘**：一键生成本周/本月复盘（规则生成，不调模型），可复制 Markdown 给 AI
 - **思维导图**：目标拆解树，`Tab`/`Enter` 建节点，节点一键变任务
 - **AI 接口**：API Key（read/write/admin scope）、REST v1、MCP server、JSON/Markdown/ICS 导出
+- **AI 助手（内置）**：右侧抽屉；适配 DeepSeek 官方与 OpenAI 兼容接口；预设提示词（「记为任务」「整理收件箱」「今日安排」「自由对话」）；贴一段通知或截图即可建任务，操作全部走 MCP 工具并写审计
 - **同步**：本地优先（IndexedDB）+ op-log 增量同步，离线可写、联网自动补推
 
 ---
 
 ## 技术栈
 
-| 层 | 选择 |
-| --- | --- |
-| 前端 | React 19 · TypeScript · Vite · Tailwind v4 · Motion |
-| 本地数据 | IndexedDB（Dexie）+ 事务性 outbox |
-| 后端 | Hono —— **同一份代码**跑 Cloudflare Workers 或 Node |
-| 数据库 | SQLite 方言：Cloudflare D1 / `node:sqlite` |
-| 测试 | Vitest + Playwright 端到端 |
+| 层       | 选择                                                |
+| -------- | --------------------------------------------------- |
+| 前端     | React 19 · TypeScript · Vite · Tailwind v4 · Motion |
+| 本地数据 | IndexedDB（Dexie）+ 事务性 outbox                   |
+| 后端     | Hono —— **同一份代码**跑 Cloudflare Workers 或 Node |
+| 数据库   | SQLite 方言：Cloudflare D1 / `node:sqlite`          |
+| 测试     | Vitest + Playwright 端到端                          |
 
 没有任何组件库、没有 ORM、没有 GraphQL。所有 UI 组件自建，令牌驱动。
 
@@ -111,16 +114,16 @@ scripts/               QA 与构建脚本
 
 ## 常用命令
 
-| 命令 | 作用 |
-| --- | --- |
-| `pnpm dev` | 同时起 web 与 api |
-| `pnpm typecheck` | 全量类型检查 |
-| `pnpm test` | 全量单测 |
-| `pnpm lint` | ESLint（0 error 为通过） |
-| `pnpm build` | 构建前端 |
-| `pnpm verify` | typecheck + lint + test + build |
-| `pnpm --filter @detter/api build:node` | 打包 Node 版后端 |
-| `node scripts/qa-audit.mjs --url=... --password=...` | 全站走查（9 路由 × 2 视口） |
+| 命令                                                 | 作用                            |
+| ---------------------------------------------------- | ------------------------------- |
+| `pnpm dev`                                           | 同时起 web 与 api               |
+| `pnpm typecheck`                                     | 全量类型检查                    |
+| `pnpm test`                                          | 全量单测                        |
+| `pnpm lint`                                          | ESLint（0 error 为通过）        |
+| `pnpm build`                                         | 构建前端                        |
+| `pnpm verify`                                        | typecheck + lint + test + build |
+| `pnpm --filter @detter/api build:node`               | 打包 Node 版后端                |
+| `node scripts/qa-audit.mjs --url=... --password=...` | 全站走查（9 路由 × 2 视口）     |
 
 ---
 
@@ -152,8 +155,18 @@ scripts/               QA 与构建脚本
 ```
 
 工具：`list_tasks / create_task / update_task / complete_task / capture / triage_inbox /
-get_agenda / get_okr / log_kpi / get_context_pack / search` 等 19 个。
+get_agenda / get_okr / log_kpi / get_context_pack / search` 等 26 个。
 详见 [`docs/architecture/06-AI-INTEGRATION.md`](docs/architecture/06-AI-INTEGRATION.md)。
+
+### 应用内 AI 助手
+
+设置 → **AI 对话**：选 DeepSeek（官方）或 OpenAI（兼容格式），填 API Key、可选的 Base URL 与模型名，保存。
+密钥只存在服务端设置里（读取时掩码），浏览器不接触密钥；模型能做的操作全部经 MCP 工具并写审计。
+
+顶栏 / 移动端标题栏的 ✦ 按钮打开右侧面板。默认预设「记为任务」：把收到的通知文字粘进去，
+或直接 `Ctrl+V` 贴截图，不用再解释「请把这个加成任务」，AI 会提取时间/地点/课程、判断象限并建好任务（返回 T-N）。
+默认模型 `deepseek-chat` 不支持图片输入，截图请配支持视觉的 OpenAI 兼容模型（如 `gpt-4o-mini`）；
+其余预设：「整理收件箱」「今日安排」（只读）「自由对话」。
 
 ---
 

@@ -5,11 +5,11 @@
 
 三条通道，按接入成本从低到高：
 
-| 通道 | 适合 | 是否需要 Key |
-| --- | --- | --- |
-| ① 上下文包导出（复制粘贴） | 临时分析、"帮我看看这周" | 不需要 |
-| ② REST API | 脚本、iOS 快捷指令、自动化 | 需要 |
-| ③ MCP Server | Claude Desktop / Cursor 等直接接管 | 需要 |
+| 通道                       | 适合                               | 是否需要 Key |
+| -------------------------- | ---------------------------------- | ------------ |
+| ① 上下文包导出（复制粘贴） | 临时分析、"帮我看看这周"           | 不需要       |
+| ② REST API                 | 脚本、iOS 快捷指令、自动化         | 需要         |
+| ③ MCP Server               | Claude Desktop / Cursor 等直接接管 | 需要         |
 
 ---
 
@@ -28,12 +28,12 @@ Authorization: Bearer dtk_<8位prefix>_<32位secret>
 
 目标：在任意对话里想让 AI 记一笔时，只发一条链接；AI 打开后自己就知道地址、密钥和用法。
 
-| 端点 | 鉴权 | 内容 |
-| --- | --- | --- |
-| `GET /llms.txt` | 无 | 纯文本说明；命令清单由 `COMMANDS` 注册表生成 |
-| `GET /.well-known/detter.json` | 无 | 同内容的 JSON 结构（机器读） |
-| `GET /ai` | 无 | 接入说明（浏览器看 HTML，`Accept: text/markdown` 看纯文本） |
-| `GET /`（`Accept: text/markdown`） | 无 | 公开版说明；浏览器看到的仍是正常页面 |
+| 端点                               | 鉴权 | 内容                                                        |
+| ---------------------------------- | ---- | ----------------------------------------------------------- |
+| `GET /llms.txt`                    | 无   | 纯文本说明；命令清单由 `COMMANDS` 注册表生成                |
+| `GET /.well-known/detter.json`     | 无   | 同内容的 JSON 结构（机器读）                                |
+| `GET /ai`                          | 无   | 接入说明（浏览器看 HTML，`Accept: text/markdown` 看纯文本） |
+| `GET /`（`Accept: text/markdown`） | 无   | 公开版说明；浏览器看到的仍是正常页面                        |
 
 规则：
 
@@ -54,6 +54,7 @@ Authorization: Bearer dtk_<8位prefix>_<32位secret>
 ### 2.1 用途
 
 把「AI 需要知道的一切」压缩成一份结构化文档，用户复制给任意 AI：
+
 - 这周有哪些任务、哪些逾期
 - 目标与 OKR 进展
 - KPI 达成情况、专注时长
@@ -94,22 +95,27 @@ GET /api/v1/context/pack?range=today&format=json
 # Detter 周报 · 2026-11-23 ~ 2026-11-29
 
 ## 一句话总结
+
 本周 23 项任务完成 9 项，逾期 2 项；深度工作 5h（目标 15h）。
 
 ## 四象限分布
+
 - Q1 重要且紧急：4 项（2 项逾期）
-- Q2 重要不紧急：10 项  ← 本周重心
-...
+- Q2 重要不紧急：10 项 ← 本周重心
+  ...
 
 ## 待办清单
+
 - [ ] 交高数作业（明天 15:00，@高数不挂科）  
-...
+      ...
 
 ## 目标进展
+
 - 高数不挂科（周期）：40%
-...
+  ...
 
 ## 你可以这样帮我
+
 1. 把收件箱里的 5 条整理到合适象限
 2. 指出哪三件事最该今天做
 3. 把「复习线代」拆成 3 个 45 分钟的子任务
@@ -150,36 +156,37 @@ Content-Type: application/json
 
 ### 3.3 工具清单
 
-| 工具 | 参数 | 说明 |
-| --- | --- | --- |
-| `list_tasks` | `from?` `to?` `status?` `quadrant?` `goalId?` `limit?` | 查任务 |
-| `get_task` | `id` | 单条详情 |
-| `create_task` | `title` `quadrant?` `dueAt?` `startAt?` `goalId?` `tags?` `notes?` | 建任务 |
-| `update_task` | `id` + 任意字段 | 改任务 |
-| `complete_task` | `id` | 标记完成 |
-| `delete_task` | `id` | 软删除 |
-| `list_goals` | `status?` `kind?` | 查目标 |
-| `create_goal` | `title` `kind?` `horizon?` `rrule?` | 建目标 |
-| `update_goal` | `id` + 字段 | 改目标 |
-| `capture` | `text` | 快速捕获（走同一套 NLP） |
-| `list_inbox` | `status?` | 收件箱 |
-| `triage_inbox` | `id` `patch` | 把收件箱条目转成任务 |
-| `get_okr` | `period?` `periodStart?` | OKR + KR |
-| `set_key_result` | `krId` `currentValue` | 更新 KR 进度 |
-| `log_kpi` | `kpiId` `value` `date?` | KPI 打卡 |
-| `get_kpi_summary` | `from?` `to?` | KPI 达成率 |
-| `get_agenda` | `date?` | 某天日程（默认今天） |
-| `get_context_pack` | `range?` | 上下文包 |
-| `search` | `q` `limit?` | 全局搜索（任务/目标/收件箱） |
-| `list_courses` | `includeArchived?` | 课程 + 权重合计 + 本周周次 / 是否缺作业 |
-| `create_course` | `name` `code?` `teacher?` `credits?` `semesterStart?` `weeklyHomework?` `goalId?` | 建课程 |
-| `update_course` | `courseId?`/`course?` + 任意字段 | 改课程（可归档） |
-| `add_assessment` | `courseId?`/`course?` `title` `kind?` `weight?` `date?` `note?` | 加考核项，**自动建 Task** |
-| `add_assignment` | `courseId?`/`course?` `title` `weekNo?` `date?` | 记一次每周作业，自动建 Task |
-| `get_course_plan` | `courseId?`/`course?` | 完整考核计划 + 占分构成 + 作业历史 + 缺记的周 |
-| `set_semester_start` | `date` `courseId?` | 设置学期第 1 周周一（全局或单门课） |
+| 工具                 | 参数                                                                              | 说明                                          |
+| -------------------- | --------------------------------------------------------------------------------- | --------------------------------------------- |
+| `list_tasks`         | `from?` `to?` `status?` `quadrant?` `goalId?` `limit?`                            | 查任务                                        |
+| `get_task`           | `id`                                                                              | 单条详情                                      |
+| `create_task`        | `title` `quadrant?` `dueAt?` `startAt?` `goalId?` `tags?` `notes?`                | 建任务                                        |
+| `update_task`        | `id` + 任意字段                                                                   | 改任务                                        |
+| `complete_task`      | `id`                                                                              | 标记完成                                      |
+| `delete_task`        | `id`                                                                              | 软删除                                        |
+| `list_goals`         | `status?` `kind?`                                                                 | 查目标                                        |
+| `create_goal`        | `title` `kind?` `horizon?` `rrule?`                                               | 建目标                                        |
+| `update_goal`        | `id` + 字段                                                                       | 改目标                                        |
+| `capture`            | `text`                                                                            | 快速捕获（走同一套 NLP）                      |
+| `list_inbox`         | `status?`                                                                         | 收件箱                                        |
+| `triage_inbox`       | `id` `patch`                                                                      | 把收件箱条目转成任务                          |
+| `get_okr`            | `period?` `periodStart?`                                                          | OKR + KR                                      |
+| `set_key_result`     | `krId` `currentValue`                                                             | 更新 KR 进度                                  |
+| `log_kpi`            | `kpiId` `value` `date?`                                                           | KPI 打卡                                      |
+| `get_kpi_summary`    | `from?` `to?`                                                                     | KPI 达成率                                    |
+| `get_agenda`         | `date?`                                                                           | 某天日程（默认今天）                          |
+| `get_context_pack`   | `range?`                                                                          | 上下文包                                      |
+| `search`             | `q` `limit?`                                                                      | 全局搜索（任务/目标/收件箱）                  |
+| `list_courses`       | `includeArchived?`                                                                | 课程 + 权重合计 + 本周周次 / 是否缺作业       |
+| `create_course`      | `name` `code?` `teacher?` `credits?` `semesterStart?` `weeklyHomework?` `goalId?` | 建课程                                        |
+| `update_course`      | `courseId?`/`course?` + 任意字段                                                  | 改课程（可归档）                              |
+| `add_assessment`     | `courseId?`/`course?` `title` `kind?` `weight?` `date?` `note?`                   | 加考核项，**自动建 Task**                     |
+| `add_assignment`     | `courseId?`/`course?` `title` `weekNo?` `date?`                                   | 记一次每周作业，自动建 Task                   |
+| `get_course_plan`    | `courseId?`/`course?`                                                             | 完整考核计划 + 占分构成 + 作业历史 + 缺记的周 |
+| `set_semester_start` | `date` `courseId?`                                                                | 设置学期第 1 周周一（全局或单门课）           |
 
 **课程工具的宽松约定**（为了让「把 PPT 拍照发给 AI」这条路走得通）：
+
 - 课程参数 `course` 传课程名即可，**不存在时自动建课**（`add_assignment` 会把新课程标记为「每周有作业」）；
 - 日期参数接受 `2026-12-01`（按当天 23:59 处理）或 ISO 时间戳（带时区则按绝对时间）；
 - 权重接受 `30` / `"30%"` / `"30分"`，负数与无法解析的值报参数错误，超过 100 夹到 100；
@@ -210,6 +217,7 @@ curl -sS http://127.0.0.1:8778/api/v1/mcp \
 ```
 
 **设计原则**：
+
 - 工具名用动词开头，参数扁平，避免嵌套对象（模型更容易填对）。
 - 时间参数一律**毫秒时间戳**，并在 `description` 里写清楚时区约定。
 - 每个工具返回结构化 JSON，不返回大段 Markdown（让模型自己组织语言）。
@@ -268,8 +276,49 @@ AI 输出建议 → 用户确认 → 用 `triage_inbox` 批量写入（或手动
 
 ---
 
-## 6. 未来（不在 v1）
+## 6. 内置 AI 助手（右侧抽屉）
 
-- 内置 AI 助手（在应用内对话，走服务端代理的模型 Key）——等前端稳定后再做。
+> 2026-12-16 实现。此前列在「未来」里的内置助手已经落地。
+
+### 6.1 入口与交互
+
+- 顶栏（桌面）/ 移动端标题栏的 ✦ 按钮打开右侧抽屉（420px；窄屏全宽），`Esc` 或点遮罩关闭。
+- 顶部四个预设：**记为任务**（默认）、整理收件箱、今日安排（只读）、自由对话。
+  选了预设后，用户只需要把通知文字粘进来，或 `Ctrl+V` 贴截图，直接发送即可，不用再解释意图。
+- 消息区渲染用户文字/图片、助手文字、工具调用折叠条（参数与结果摘要）；支持重试、清空、按预设保存最近的对话（图片不落 localStorage）。
+- 设置页「AI 对话」：provider（`deepseek` / `openai`）、API Key、可选 Base URL 与模型名；密钥读取时掩码为 `••••••••`，回传掩码不会覆盖真实值。
+
+### 6.2 服务端链路（密钥不出服务器）
+
+```
+浏览器 ──(同源 Cookie + CSRF)──▶ POST /api/v1/ai/chat
+                                      │
+                                      ├─ 读 settings: ai.chat.*（含真实密钥，仅服务端内部）
+                                      ├─ buildSystemPrompt(preset, now, timezone, listMcpTools())
+                                      ├─ 调厂商 {baseUrl}/chat/completions（OpenAI 格式，60s 超时）
+                                      ├─ 若返回 tool_calls → callMcpTool(...)（scope 检查 + 审计，最多 5 轮）
+                                      └─ 返回 { message, toolCalls[], model }
+```
+
+- 端点：`GET /api/v1/ai/chat/config`（非敏感配置 + 预设元数据）、`POST /api/v1/ai/chat`（需 session 的 `write` scope；受 `protectedApi` 的 CSRF 校验保护）。
+- **操作范围只在平台内部**：模型工具清单直接由 `listMcpTools()` 生成（26 个工具），执行一律经 `callMcpTool`；浏览器不直连模型厂商，密钥不进前端、不进响应、不进日志。
+- **只读预设双重收紧**：「今日安排」既不向模型暴露写工具，又用 `scopes: ["read"]` 调 `callMcpTool`；即使模型硬调 `create_task` 也会被拒并作为工具错误回填。
+- **系统提示词分节**（参考 DeepSeek Harness 的组装方式）：固定身份与边界 → 工具使用规则 → 决策规则 → 回复风格 → 当前预设指令 → 动态运行时上下文（当前时间、时区、星期）→ 工具清单。提示词只在服务端，`GET config` 只回预设 id/名称/描述。
+- **图片**：用户消息可带 data URL 图片（最多 4 张、请求体 JSON ≤ 900KB；前端先用 canvas 压到长边 ≤1600px / JPEG 0.82 并按预算降档）。厂商报「不支持图片」时翻译成清晰提示；DeepSeek 官方 `deepseek-chat` 目前不支持图片。
+- **错误语义**：未配 key → `code: not_configured` + `details.reason: "ai_not_configured"`（503）；厂商 401 → `ai_auth_failed`（密钥擦除）；429 → `rate_limited`；超时 → 504。响应与日志都不回显密钥。
+- **审计**：浏览器会话触发的工具写操作以 `actor: "ai:web"` 记入 `audit_log`（如 `mcp.create_task`），与 API Key 调用（`ai:apikey`）可区分。
+- **T-N**：经命令层/MCP 创建的任务由服务端分配 `seq`（见 `apps/api/src/commands/executor.ts`），AI 建完可用 `T-N` 向用户确认。
+
+### 6.3 已知边界
+
+- 真实 DeepSeek / OpenAI 接口未纳入自动化测试（测试用假 `fetch` 固定工具循环、错误映射与图片片段）；上线后需用真实 key 手测一次。
+- 删除类操作目前是提示词规则 + 审计，不是服务端硬确认；`baseUrl` 由用户自填（自托管单用户场景视为可接受）。
+- 非流式返回：工具循环最多 5 轮，单轮总时长受 60s 超时限制。
+
+---
+
+## 7. 未来（不在 v1）
+
 - 语音捕获（Web Speech API → 同一套 NLP）。
 - 自动周报生成（Cron + 模型摘要 → 推送）。
+- AI 对话流式输出与危险操作确认协议。

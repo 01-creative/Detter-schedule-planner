@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { GoalSchema, TaskSchema } from "@detter/shared";
-import { buildCellContextMenu, buildTaskContextMenu } from "../menu-model";
+import { buildCellContextMenu, buildMotionContextMenu, buildTaskContextMenu } from "../menu-model";
 import type { MenuEntry } from "../menu-model";
 
 /**
@@ -57,7 +57,10 @@ describe("buildTaskContextMenu", () => {
       quadrant: 1,
     });
     const labels = items
-      .filter((entry): entry is Extract<MenuEntry, { type: "item" | "submenu" }> => entry.type !== "separator")
+      .filter(
+        (entry): entry is Extract<MenuEntry, { type: "item" | "submenu" }> =>
+          entry.type !== "separator",
+      )
       .map((entry) => entry.label);
 
     expect(labels).toEqual([
@@ -139,5 +142,26 @@ describe("buildCellContextMenu", () => {
     const items = buildCellContextMenu();
     expect(items).toHaveLength(1);
     expect(items[0]).toMatchObject({ type: "item", key: "new", label: "在此新建任务" });
+  });
+});
+
+describe("buildMotionContextMenu：预测路线上的右键菜单", () => {
+  it("没有中止点时只提供「在此设置中止点…」", () => {
+    const items = buildMotionContextMenu({ task: task({ velocityStopAt: null }) });
+    expect(items).toEqual([{ type: "item", key: "motion-stop", label: "在此设置中止点…" }]);
+  });
+
+  it("已有中止点时追加「取消中止点」", () => {
+    const items = buildMotionContextMenu({ task: task({ velocityStopAt: 1_800_000_000_000 }) });
+    expect(items).toEqual([
+      { type: "item", key: "motion-stop", label: "在此设置中止点…" },
+      { type: "item", key: "motion-release-stop", label: "取消中止点" },
+    ]);
+  });
+
+  it("任务普通右键菜单不受影响：仍然不含运动项", () => {
+    const items = buildTaskContextMenu({ task: task({}), goals: [], quadrant: 1 });
+    expect(findEntry(items, "motion-stop")).toBeUndefined();
+    expect(findEntry(items, "motion-release-stop")).toBeUndefined();
   });
 });
