@@ -101,9 +101,9 @@ export interface WriteSettingsOptions {
 /**
  * 密钥类设置的写入：只落表，**不写 changes 日志**。
  *
- * 为什么：changes 会被所有 read scope 的客户端/API Key 拉走；把微信 token、日历订阅 token
- * 放进同步日志等于给它们开了第二条泄露路径。设置页本来就走 GET /reminders/config 读状态
- * （只拿 wechatConfigured 布尔），不需要把这些值同步到设备。
+ * 为什么：changes 会被所有 read scope 的客户端/API Key 拉走；把微信 token、日历订阅 token、
+ * AI 对话厂商密钥放进同步日志等于给它们开了第二条泄露路径。设置页本来就走 GET /reminders/config
+ * 或 GET /ai/chat/config 读状态（只拿「是否已配置」布尔），不需要把这些值同步到设备。
  * 代价：换设备后要重新填一次 token——对密钥来说这是正确取舍。
  */
 async function writeSecretSetting(
