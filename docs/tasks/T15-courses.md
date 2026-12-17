@@ -10,57 +10,57 @@
 
 ### 共享契约（前后端唯一事实来源）
 
-| 文件 | 说明 |
-| --- | --- |
-| `packages/shared/src/entities.ts` | 新增 `CourseSchema` / `AssessmentSchema` / `AssignmentSchema`，并入 `ENTITY_NAMES` / `ENTITY_SCHEMAS` / `ENTITY_TABLES` / `ENTITY_INDEX_HINTS` |
-| `packages/shared/src/timetable.ts` | 课表 HTML 解析器（纯函数，无 DOM）+ 周次/节次/课程名解析 |
-| `packages/shared/src/courses.ts` | 课程域纯逻辑：作息换算、周次↔日期、rrule 拆段、课程→Task 映射、权重汇总、遗漏判定、宽松日期/权重解析 |
-| `packages/shared/src/api.ts` | `MCP_TOOLS` 增加 7 个课程工具 |
-| `packages/shared/src/index.ts`、`package.json` | 导出 `./timetable`、`./courses` |
-| `packages/shared/src/__fixtures__/timetable.sample.html` | 从示例课表裁出的 3 门课 / 6 个时段夹具（含一个 td 两个课程块） |
-| `packages/shared/src/__tests__/timetable.test.ts` | 解析器 28 条断言 |
-| `packages/shared/src/__tests__/courses.test.ts` | 课程纯函数 36 条断言 |
+| 文件                                                     | 说明                                                                                                                                           |
+| -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `packages/shared/src/entities.ts`                        | 新增 `CourseSchema` / `AssessmentSchema` / `AssignmentSchema`，并入 `ENTITY_NAMES` / `ENTITY_SCHEMAS` / `ENTITY_TABLES` / `ENTITY_INDEX_HINTS` |
+| `packages/shared/src/timetable.ts`                       | 课表 HTML 解析器（纯函数，无 DOM）+ 周次/节次/课程名解析                                                                                       |
+| `packages/shared/src/courses.ts`                         | 课程域纯逻辑：作息换算、周次↔日期、rrule 拆段、课程→Task 映射、权重汇总、遗漏判定、宽松日期/权重解析                                           |
+| `packages/shared/src/api.ts`                             | `MCP_TOOLS` 增加 7 个课程工具                                                                                                                  |
+| `packages/shared/src/index.ts`、`package.json`           | 导出 `./timetable`、`./courses`                                                                                                                |
+| `packages/shared/src/__fixtures__/timetable.sample.html` | 从示例课表裁出的 3 门课 / 6 个时段夹具（含一个 td 两个课程块）                                                                                 |
+| `packages/shared/src/__tests__/timetable.test.ts`        | 解析器 28 条断言                                                                                                                               |
+| `packages/shared/src/__tests__/courses.test.ts`          | 课程纯函数 36 条断言                                                                                                                           |
 
 ### 服务端
 
-| 文件 | 说明 |
-| --- | --- |
-| `apps/api/migrations/0003_courses.sql` | `courses` / `assessments` / `assignments` 三张表 + 索引 |
-| `apps/api/src/db/projections.ts` | 三个新实体的投影列与派生函数 |
-| `apps/api/src/repo/crud.ts` | 课程/考核/作业的列表过滤（archived、courseId、kind、status、weekNo、from/to、q） |
-| `apps/api/src/routes/crud.ts` | collection 映射：`/courses` `/assessments` `/assignments` |
-| `apps/api/src/services/courses.ts` | 课程服务：按名找课/自动建课、考核项+Task、作业+Task、课程计划、学期起点、参数归一化 |
-| `apps/api/src/services/courses/digest.ts` | 每周作业遗漏提醒（幂等汇总通知） |
-| `apps/api/src/services/mcp.ts` | 7 个课程 MCP 工具（鉴权/审计沿用现有单点实现） |
-| `apps/api/src/routes/courses.ts` | 补充端点：`/courses/summary`、`/courses/:id/plan`、`/courses/homework-digest[/check]` |
-| `apps/api/src/app.ts` | 注册补充端点（排在通用 CRUD 之前） |
-| `apps/api/src/services/reminders/schedule.ts` | `runReminderTick` 增加 digest 阶段与 `summary.digest` |
-| `apps/api/src/services/reminders/notifiers/inapp.ts` | 抽出 `writeInappNotification` 供 digest 复用（幂等语义只写一份） |
-| `apps/api/tests/courses.test.ts` | 22 条：实体/CRUD 9 条 + MCP 8 条 + 遗漏提醒 5 条 |
+| 文件                                                 | 说明                                                                                  |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `apps/api/migrations/0003_courses.sql`               | `courses` / `assessments` / `assignments` 三张表 + 索引                               |
+| `apps/api/src/db/projections.ts`                     | 三个新实体的投影列与派生函数                                                          |
+| `apps/api/src/repo/crud.ts`                          | 课程/考核/作业的列表过滤（archived、courseId、kind、status、weekNo、from/to、q）      |
+| `apps/api/src/routes/crud.ts`                        | collection 映射：`/courses` `/assessments` `/assignments`                             |
+| `apps/api/src/services/courses.ts`                   | 课程服务：按名找课/自动建课、考核项+Task、作业+Task、课程计划、学期起点、参数归一化   |
+| `apps/api/src/services/courses/digest.ts`            | 每周作业遗漏提醒（幂等汇总通知）                                                      |
+| `apps/api/src/services/mcp.ts`                       | 7 个课程 MCP 工具（鉴权/审计沿用现有单点实现）                                        |
+| `apps/api/src/routes/courses.ts`                     | 补充端点：`/courses/summary`、`/courses/:id/plan`、`/courses/homework-digest[/check]` |
+| `apps/api/src/app.ts`                                | 注册补充端点（排在通用 CRUD 之前）                                                    |
+| `apps/api/src/services/reminders/schedule.ts`        | `runReminderTick` 增加 digest 阶段与 `summary.digest`                                 |
+| `apps/api/src/services/reminders/notifiers/inapp.ts` | 抽出 `writeInappNotification` 供 digest 复用（幂等语义只写一份）                      |
+| `apps/api/tests/courses.test.ts`                     | 22 条：实体/CRUD 9 条 + MCP 8 条 + 遗漏提醒 5 条                                      |
 
 ### 前端
 
-| 文件 | 说明 |
-| --- | --- |
-| `apps/web/src/db/schema.ts` | Dexie `version(2)`：`courses` / `assessments` / `assignments` |
-| `apps/web/src/db/repo.ts` | 本地表映射 |
-| `apps/web/src/features/courses/coursesModel.ts` | 卡片派生、本周概况、权重状态、作业分组、设置解析（纯函数） |
-| `apps/web/src/features/courses/queries.ts` | `useCoursesData` / `useNow` |
-| `apps/web/src/features/courses/courseActions.ts` | 导入（幂等）、考核项/作业的增删改与 Task 同步、级联删除 |
-| `apps/web/src/features/courses/CoursesView.tsx` | 列表页：周次 + 遗漏横幅 + 课程卡网格 + 三个弹窗入口 |
-| `apps/web/src/features/courses/CourseCard.tsx` | 课程卡（权重条、本周作业、下一项考核） |
-| `apps/web/src/features/courses/CourseDetailView.tsx` | 详情页：权重构成 + 考核项列表 + 每周作业 |
-| `apps/web/src/features/courses/WeightBar.tsx` | 权重构成条（按类型分色，超 100% 标黄） |
-| `apps/web/src/features/courses/AssessmentList.tsx` / `AssessmentDialog.tsx` | 考核项列表与表单（列表非表格，375 可用） |
-| `apps/web/src/features/courses/AssignmentList.tsx` | 按周列出作业 + 快速添加 + 缺记提示 |
-| `apps/web/src/features/courses/HomeworkCatchUpDialog.tsx` | 「去补记」弹窗 |
-| `apps/web/src/features/courses/ImportTimetableDialog.tsx` | 选文件 → 解析预览 → 学期起点 → 导入结果 |
-| `apps/web/src/features/courses/CourseSettingsPanel.tsx` / `CourseSettingsSection.tsx` | 学期起点 / 作息表 / 提醒时刻（设置页与页面弹窗共用） |
-| `apps/web/src/features/courses/CourseEditDialog.tsx` | 课程新建/编辑（含每周作业开关、目标关联、颜色） |
-| `apps/web/src/pages/CoursesPage.tsx`、`CourseDetailPage.tsx` | 薄壳页面 |
-| `apps/web/src/app/router.tsx`、`components/shell/nav-items.ts` | `/courses`、`/courses/:id` 路由；左侧导航「课程」在「日历」下，移动端进「更多」 |
-| `apps/web/src/pages/SettingsPage.tsx` | 新增「课程与课表」分区 |
-| `apps/web/src/features/courses/__tests__/coursesModel.test.ts`（16 条）、`import.test.ts`（5 条） | 派生逻辑 + 导入幂等 |
+| 文件                                                                                              | 说明                                                                            |
+| ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| `apps/web/src/db/schema.ts`                                                                       | Dexie `version(2)`：`courses` / `assessments` / `assignments`                   |
+| `apps/web/src/db/repo.ts`                                                                         | 本地表映射                                                                      |
+| `apps/web/src/features/courses/coursesModel.ts`                                                   | 卡片派生、本周概况、权重状态、作业分组、设置解析（纯函数）                      |
+| `apps/web/src/features/courses/queries.ts`                                                        | `useCoursesData` / `useNow`                                                     |
+| `apps/web/src/features/courses/courseActions.ts`                                                  | 导入（幂等）、考核项/作业的增删改与 Task 同步、级联删除                         |
+| `apps/web/src/features/courses/CoursesView.tsx`                                                   | 列表页：周次 + 遗漏横幅 + 课程卡网格 + 三个弹窗入口                             |
+| `apps/web/src/features/courses/CourseCard.tsx`                                                    | 课程卡（权重条、本周作业、下一项考核）                                          |
+| `apps/web/src/features/courses/CourseDetailView.tsx`                                              | 详情页：权重构成 + 考核项列表 + 每周作业                                        |
+| `apps/web/src/features/courses/WeightBar.tsx`                                                     | 权重构成条（按类型分色，超 100% 标黄）                                          |
+| `apps/web/src/features/courses/AssessmentList.tsx` / `AssessmentDialog.tsx`                       | 考核项列表与表单（列表非表格，375 可用）                                        |
+| `apps/web/src/features/courses/AssignmentList.tsx`                                                | 按周列出作业 + 快速添加 + 缺记提示                                              |
+| `apps/web/src/features/courses/HomeworkCatchUpDialog.tsx`                                         | 「去补记」弹窗                                                                  |
+| `apps/web/src/features/courses/ImportTimetableDialog.tsx`                                         | 选文件 → 解析预览 → 学期起点 → 导入结果                                         |
+| `apps/web/src/features/courses/CourseSettingsPanel.tsx` / `CourseSettingsSection.tsx`             | 学期起点 / 作息表 / 提醒时刻（设置页与页面弹窗共用）                            |
+| `apps/web/src/features/courses/CourseEditDialog.tsx`                                              | 课程新建/编辑（含每周作业开关、目标关联、颜色）                                 |
+| `apps/web/src/pages/CoursesPage.tsx`、`CourseDetailPage.tsx`                                      | 薄壳页面                                                                        |
+| `apps/web/src/app/router.tsx`、`components/shell/nav-items.ts`                                    | `/courses`、`/courses/:id` 路由；左侧导航「课程」在「日历」下，移动端进「更多」 |
+| `apps/web/src/pages/SettingsPage.tsx`                                                             | 新增「课程与课表」分区                                                          |
+| `apps/web/src/features/courses/__tests__/coursesModel.test.ts`（16 条）、`import.test.ts`（5 条） | 派生逻辑 + 导入幂等                                                             |
 
 ### 文档
 
@@ -107,7 +107,7 @@ Assignment id, courseId, weekNo(1..60), title, dueAt(null), status('todo'|'done'
 
 ## 4. 节次时间怎么配
 
-- 默认作息作息 11 节，存在 `settings["courses.periodTimes"]`（不是组件里的常量）：
+- 默认作息 11 节，存在 `settings["courses.periodTimes"]`（不是组件里的常量）：
   `1:08:00-08:45 2:08:55-09:40 3:10:00-10:45 4:10:55-11:40 5:14:00-14:45 6:14:55-15:40 7:16:00-16:45 8:16:55-17:40 9:19:00-19:45 10:19:55-20:40 11:20:50-21:35`
 - 修改入口：`/courses → 课程设置`，以及 `设置 → 课程与课表`（同一个 `CourseSettingsPanel`）；「恢复默认作息」一键还原。
 - 读的时候逐项校验，坏值回落到默认；导入时按 `startPeriod` 的 start、`endPeriod` 的 end 组合出真实时间。
@@ -130,15 +130,15 @@ Assignment id, courseId, weekNo(1..60), title, dueAt(null), status('todo'|'done'
 
 ## 6. MCP 工具（参数与返回）
 
-| 工具 | 参数 | 说明 |
-| --- | --- | --- |
-| `list_courses` | `includeArchived?` | 课程 + `weight{total,remaining,byKind}` + `weekNo` + `homeworkMissing` |
-| `create_course` | `name` `code?` `teacher?` `credits?` `color?` `semesterStart?` `weeklyHomework?` `note?` `goalId?` | 建课（学分支持小数） |
-| `update_course` | `courseId?` / `course?` + 任意字段（含 `archived`） | 改课；找不到报 not_found，不静默新建 |
-| `add_assessment` | `courseId?` / `course?` `title` `kind?` `weight?` `date?` `status?` `note?` | 课程不存在按名自动建；**自动建 Task** |
-| `add_assignment` | `courseId?` / `course?` `title` `weekNo?` `date?` `status?` `note?` | 自动建课并标记「每周有作业」；周次可由 date 推算，否则用当前周 |
-| `get_course_plan` | `courseId?` / `course?` | 考核项 + 权重合计/构成 + 作业历史 + 缺记的周 |
-| `set_semester_start` | `date` `courseId?` / `course?` | 写全局设置，或只改一门课 |
+| 工具                 | 参数                                                                                               | 说明                                                                   |
+| -------------------- | -------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| `list_courses`       | `includeArchived?`                                                                                 | 课程 + `weight{total,remaining,byKind}` + `weekNo` + `homeworkMissing` |
+| `create_course`      | `name` `code?` `teacher?` `credits?` `color?` `semesterStart?` `weeklyHomework?` `note?` `goalId?` | 建课（学分支持小数）                                                   |
+| `update_course`      | `courseId?` / `course?` + 任意字段（含 `archived`）                                                | 改课；找不到报 not_found，不静默新建                                   |
+| `add_assessment`     | `courseId?` / `course?` `title` `kind?` `weight?` `date?` `status?` `note?`                        | 课程不存在按名自动建；**自动建 Task**                                  |
+| `add_assignment`     | `courseId?` / `course?` `title` `weekNo?` `date?` `status?` `note?`                                | 自动建课并标记「每周有作业」；周次可由 date 推算，否则用当前周         |
+| `get_course_plan`    | `courseId?` / `course?`                                                                            | 考核项 + 权重合计/构成 + 作业历史 + 缺记的周                           |
+| `set_semester_start` | `date` `courseId?` / `course?`                                                                     | 写全局设置，或只改一门课                                               |
 
 宽松容错：日期接受 `2026-12-01`（按当天 23:59）或 ISO / 秒级时间戳；权重接受 `30` / `"30%"` / `"30分"`；课程名支持精确/包含匹配。
 写工具都要求 `write` scope 并写 `audit_log`（actor=`apikey:<prefix>`），与现有工具同一套路径。
@@ -148,11 +148,23 @@ Assignment id, courseId, weekNo(1..60), title, dueAt(null), status('todo'|'done'
 ```json
 {
   "course": { "id": "01a2…", "name": "英语", "created": true },
-  "assessment": { "id": "01a2…", "title": "期末考试", "kind": "exam", "weight": 30,
-                  "dueAt": 1798473599999, "status": "planned", "taskId": "01a2…" },
+  "assessment": {
+    "id": "01a2…",
+    "title": "期末考试",
+    "kind": "exam",
+    "weight": 30,
+    "dueAt": 1798473599999,
+    "status": "planned",
+    "taskId": "01a2…"
+  },
   "task": { "id": "01a2…", "title": "[英语] 期末考试", "dueAt": 1798473599999, "startAt": null },
-  "weight": { "total": 30, "remaining": 70, "overflow": 0, "count": 1,
-              "byKind": [{ "kind": "exam", "weight": 30, "count": 1 }] }
+  "weight": {
+    "total": 30,
+    "remaining": 70,
+    "overflow": 0,
+    "count": 1,
+    "byKind": [{ "kind": "exam", "weight": 30, "count": 1 }]
+  }
 }
 ```
 
@@ -225,47 +237,34 @@ tags          : 课程,course:01a2…,考核,考试
 
 ### 7.4 检查项
 
-| 项目 | 结果 |
-| --- | --- |
-| `pnpm -r typecheck` | 4/4 包通过，0 错 |
-| `pnpm -r test` | shared 92 · api 110 · web 302，全绿（本次新增 107 条：解析器 28、课程纯函数 36、API 22、Web 21 —— 其中实体/CRUD 9 条、MCP 8 条 ≥ 5、遗漏提醒 5 条） |
-| `pnpm --filter @detter/api build:node` | 通过 |
-| `wrangler deploy --dry-run` | 通过（491.25 KiB / gzip 111.47 KiB） |
-| `pnpm --filter @detter/web build` | 通过（CoursesPage 15.5KB、CourseDetailPage 20.2KB，均为 lazy chunk） |
-| 375 宽横向溢出 | 列表 / 详情 / 导入弹窗均为 `scrollWidth = clientWidth = 375` |
-| 控制台错误 | 0 |
+| 项目                                   | 结果                                                                                                                                                |
+| -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pnpm -r typecheck`                    | 4/4 包通过，0 错                                                                                                                                    |
+| `pnpm -r test`                         | shared 92 · api 110 · web 302，全绿（本次新增 107 条：解析器 28、课程纯函数 36、API 22、Web 21 —— 其中实体/CRUD 9 条、MCP 8 条 ≥ 5、遗漏提醒 5 条） |
+| `pnpm --filter @detter/api build:node` | 通过                                                                                                                                                |
+| `wrangler deploy --dry-run`            | 通过（491.25 KiB / gzip 111.47 KiB）                                                                                                                |
+| `pnpm --filter @detter/web build`      | 通过（CoursesPage 15.5KB、CourseDetailPage 20.2KB，均为 lazy chunk）                                                                                |
+| 375 宽横向溢出                         | 列表 / 详情 / 导入弹窗均为 `scrollWidth = clientWidth = 375`                                                                                        |
+| 控制台错误                             | 0                                                                                                                                                   |
 
 ---
 
-## 8. 截图
+## 8. 与需求的对应关系
 
-| 截图 | 路径 |
-| --- | --- |
-| 课程列表 1440 | `docs/screenshots/t15-courses-list-1440.png` |
-| 课程列表 375 | `docs/screenshots/t15-courses-list-375.png` |
-| 课程详情（含权重条）1440 | `docs/screenshots/t15-course-detail-1440.png` |
-| 课程详情（含权重条）375 | `docs/screenshots/t15-course-detail-375.png` |
-| 导入预览 1440 | `docs/screenshots/t15-import-preview-1440.png` |
-| 导入预览 375 | `docs/screenshots/t15-import-preview-375.png` |
-
----
-
-## 9. 与需求的对应关系
-
-| 需求 | 落点 |
-| --- | --- |
+| 需求                                | 落点                                                                                                                                      |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
 | 课表页保存文件 → 自动解析、添加日程 | `shared/timetable.ts` + `/courses → 导入课表`（预览→学期起点→导入）；每个时段一条 `FREQ=WEEKLY` Task，单双周 `INTERVAL=2`，不连续周次拆段 |
-| 记录每门课的考核计划并添加对应日程 | `Assessment` + 自动 Task（`taskId`），「一键生成日程」可补/更新；详情页考核项列表 |
-| 有提示、展示占分 | Task 进日历/四象限/提醒（自动三档：3 天 / 24 小时 / 2 小时）；权重构成条与「已知 X% / 剩余 Y%」；MCP 返回权重合计 |
-| PPT 拍照 → AI 帮记（宽松容错） | `add_assessment` / `add_assignment`：课程名自动建课、日期 `2026-12-01`/ISO、权重 `30%`/30，鉴权+审计 |
-| 记录每周作业 | `Assignment`（weekNo）+ 详情页按周列表与快速添加；每条作业也是 Task |
-| 有一周没记 → 提醒有没有遗忘 | `weeklyHomework` + 首页横幅/去补记 + 每周固定时刻（默认周日 20:00）生成应用内汇总通知（幂等） |
-| 左侧导航（日历下面）、移动端更多 | `nav-items.ts`：`/courses` 紧跟 `/calendar`；移动端自动进「更多」 |
-| 不新增依赖 | 解析只用正则；无 cheerio、无新包 |
+| 记录每门课的考核计划并添加对应日程  | `Assessment` + 自动 Task（`taskId`），「一键生成日程」可补/更新；详情页考核项列表                                                         |
+| 有提示、展示占分                    | Task 进日历/四象限/提醒（自动三档：3 天 / 24 小时 / 2 小时）；权重构成条与「已知 X% / 剩余 Y%」；MCP 返回权重合计                         |
+| PPT 拍照 → AI 帮记（宽松容错）      | `add_assessment` / `add_assignment`：课程名自动建课、日期 `2026-12-01`/ISO、权重 `30%`/30，鉴权+审计                                      |
+| 记录每周作业                        | `Assignment`（weekNo）+ 详情页按周列表与快速添加；每条作业也是 Task                                                                       |
+| 有一周没记 → 提醒有没有遗忘         | `weeklyHomework` + 首页横幅/去补记 + 每周固定时刻（默认周日 20:00）生成应用内汇总通知（幂等）                                             |
+| 左侧导航（日历下面）、移动端更多    | `nav-items.ts`：`/courses` 紧跟 `/calendar`；移动端自动进「更多」                                                                         |
+| 不新增依赖                          | 解析只用正则；无 cheerio、无新包                                                                                                          |
 
 ---
 
-## 10. 遗留 / 权衡
+## 9. 遗留 / 权衡
 
 1. **考核项/作业的 Task 生命周期**：`Task` 完成不会反向把 `Assessment.status` 改成 `graded`（分数需要人工填）。作业的 `done/skipped` 会同步 Task 状态。
 2. **直接 `POST /assessments` 不会自动建 Task**：REST 是「纯数据」入口，建日程用 MCP 工具或页面按钮。之所以不在 CRUD 层隐式建 Task，是为了不让通用写入路径产生难以解释的副作用。

@@ -212,7 +212,7 @@ mindmap.pinVersion       "pinned-v1"  本地 pinned 迁移的一次性标记
 
 ```
 courses.semesterStart     "2026-09-07"    学期第 1 周周一；课程自己的 semesterStart 优先
-courses.periodTimes       [{start:"08:00",end:"08:45"}, …]  11 节作息，默认作息
+courses.periodTimes       [{start:"08:00",end:"08:45"}, …]  11 节作息（默认值）
 courses.homeworkReminder  {enabled:true, weekday:7, time:"20:00"}  每周作业遗漏提醒的时刻
 ```
 

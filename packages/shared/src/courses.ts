@@ -37,7 +37,7 @@ export interface PeriodTime {
 }
 
 /**
- * 示例校区校区作息（12 节）。设置页与导入预览都以它为默认值。
+ * 示例校区作息（12 节）。设置页与导入预览都以它为默认值。
  *
  * 为什么是 12 节：晚间大节实际排到「10-12节」，只写 11 节的话
  * 第 12 节的课会被算成第 10 节下课（用户报过这个问题）。
@@ -79,8 +79,11 @@ export function normalizePeriodTimes(raw: unknown): PeriodTime[] {
   const result: PeriodTime[] = [];
   for (let index = 0; index < count; index += 1) {
     const candidate = source[index];
-    const fallback = DEFAULT_PERIOD_TIMES[index] ?? DEFAULT_PERIOD_TIMES[DEFAULT_PERIOD_TIMES.length - 1]!;
-    result.push(isPeriodTime(candidate) ? { start: candidate.start, end: candidate.end } : { ...fallback });
+    const fallback =
+      DEFAULT_PERIOD_TIMES[index] ?? DEFAULT_PERIOD_TIMES[DEFAULT_PERIOD_TIMES.length - 1]!;
+    result.push(
+      isPeriodTime(candidate) ? { start: candidate.start, end: candidate.end } : { ...fallback },
+    );
   }
   return result;
 }
@@ -96,7 +99,7 @@ function minutesToTime(minutes: number): string {
   return `${String(Math.floor(safe / 60)).padStart(2, "0")}:${String(safe % 60).padStart(2, "0")}`;
 }
 
-/** 节次区间 → 具体时刻；作息表缺项时回落到示例校区默认。 */
+/** 节次区间 → 具体时刻；作息表缺项时回落到默认作息。 */
 export function resolvePeriodWindow(
   periodTimes: readonly PeriodTime[],
   startPeriod: number,
@@ -144,14 +147,17 @@ export function normalizeHomeworkReminder(raw: unknown): HomeworkReminderConfig 
   if (typeof raw !== "object" || raw === null) return { ...DEFAULT_HOMEWORK_REMINDER };
   const record = raw as Record<string, unknown>;
   const weekdayRaw = Number(record.weekday);
-  const weekday = Number.isFinite(weekdayRaw) && weekdayRaw >= 1 && weekdayRaw <= 7
-    ? (Math.trunc(weekdayRaw) as ReminderWeekday)
-    : DEFAULT_HOMEWORK_REMINDER.weekday;
-  const time = typeof record.time === "string" && TIME_PATTERN.test(record.time.trim())
-    ? record.time.trim()
-    : DEFAULT_HOMEWORK_REMINDER.time;
+  const weekday =
+    Number.isFinite(weekdayRaw) && weekdayRaw >= 1 && weekdayRaw <= 7
+      ? (Math.trunc(weekdayRaw) as ReminderWeekday)
+      : DEFAULT_HOMEWORK_REMINDER.weekday;
+  const time =
+    typeof record.time === "string" && TIME_PATTERN.test(record.time.trim())
+      ? record.time.trim()
+      : DEFAULT_HOMEWORK_REMINDER.time;
   return {
-    enabled: record.enabled === undefined ? DEFAULT_HOMEWORK_REMINDER.enabled : record.enabled !== false,
+    enabled:
+      record.enabled === undefined ? DEFAULT_HOMEWORK_REMINDER.enabled : record.enabled !== false,
     weekday,
     time,
   };
@@ -242,7 +248,8 @@ export function splitWeekRuns(weeks: readonly number[]): number[][] {
     const week = sorted[index] as number;
     const previous = sorted[index - 1] as number;
     const step = week - previous;
-    const currentStep = current.length >= 2 ? (current[1] as number) - (current[0] as number) : null;
+    const currentStep =
+      current.length >= 2 ? (current[1] as number) - (current[0] as number) : null;
     const usable = step === 1 || step === 2;
     if (usable && (currentStep === null || currentStep === step)) {
       current.push(week);
@@ -406,7 +413,8 @@ export function buildTimetablePlan(
       courses: courses.length,
       slots: courses.reduce((sum, course) => sum + course.slots.length, 0),
       series: courses.reduce(
-        (sum, course) => sum + course.slots.reduce((slotSum, slot) => slotSum + slot.series.length, 0),
+        (sum, course) =>
+          sum + course.slots.reduce((slotSum, slot) => slotSum + slot.series.length, 0),
         0,
       ),
     },
@@ -457,7 +465,11 @@ export function classTaskDraft(
 ): CourseTaskDraft {
   return {
     title: course.name,
-    notes: [course.teacher, describePeriods(slot.startPeriod, slot.endPeriod), describeWeeks(series.weeks)]
+    notes: [
+      course.teacher,
+      describePeriods(slot.startPeriod, slot.endPeriod),
+      describeWeeks(series.weeks),
+    ]
       .filter(Boolean)
       .join(" · "),
     kind: "event",
@@ -534,7 +546,9 @@ export function assignmentTaskDraft(
 ): CourseTaskDraft {
   return {
     title: `[${course.name}] ${assignment.title}`,
-    notes: [`第 ${assignment.weekNo} 周作业`, assignment.note].filter((part) => part.length > 0).join("\n"),
+    notes: [`第 ${assignment.weekNo} 周作业`, assignment.note]
+      .filter((part) => part.length > 0)
+      .join("\n"),
     kind: "task",
     status: "todo",
     quadrant: 2,
@@ -673,7 +687,8 @@ export function parseLooseDate(raw: unknown, options: { endOfDay?: boolean } = {
     return Number.isFinite(base) ? (options.endOfDay ? base + DAY - 1 : base) : null;
   }
 
-  const localDateTime = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})[ T](\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(text);
+  const localDateTime =
+    /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})[ T](\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(text);
   if (localDateTime) {
     const [, year, month, day, hour, minute, second] = localDateTime;
     const base = new Date(
