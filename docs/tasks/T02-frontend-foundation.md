@@ -261,5 +261,5 @@ node $pnpm --filter @detter/web test
 - `AppShell`：桌面端空闲时（`requestIdleCallback`，2.5s 兜底）预取全部页面；`saveData`/2g/离线/移动端跳过，避免浪费流量。
 - `PreloadedPage.tsx`：已预取的页面直接渲染缓存组件（不再走 `React.lazy` 的 Suspense 首次挂载延迟）；未预取时回退 lazy，行为与原来一致。
 - 缓存策略（`apps/api/src/lib/cache-control.ts` + `server.ts`）：`/assets/*` 一年 `immutable`；`/`、`/index.html`、SPA 深链 `no-cache`；`/sw.js`、`/precache-manifest.json` 禁止长缓存；`/theme-init.js` `no-cache`；API/`/ai`/`/llms.txt`/`/.well-known` 不覆盖。
-- 部署后需对所有新产物做一次 CDN 预热（见 `scripts/prewarm-assets.mjs`），避免首批用户请求落到边缘 MISS 后回源。
+- 部署后需对所有新产物做一次 CDN 预热（`node scripts/prewarm-assets.mjs <baseUrl>`，或设置 `PREWARM_BASE`），避免首批用户请求落到边缘 MISS 后回源。
 - 测试：`app/__tests__/route-loaders.test.ts`（去重/失败重试/组件缓存/课程详情归一化）、`apps/api/tests/cache-control.test.ts`。

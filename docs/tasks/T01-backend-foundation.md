@@ -8,14 +8,14 @@
 
 ## 1. 前置条件（已就绪，直接读，不要改）
 
-| 文件 | 说明 |
-| --- | --- |
-| `packages/shared/src/entities.ts` | 所有实体 zod schema、表名映射、索引提示 —— **唯一契约** |
-| `packages/shared/src/sync.ts` | 同步协议 schema（SyncOp / SyncPushResponse / ChangeRow…） |
-| `packages/shared/src/api.ts` | 错误码、鉴权 DTO、分页、上下文包 schema |
-| `apps/api/migrations/0001_init.sql` | 数据库结构（已定稿，按它实现） |
-| `docs/architecture/03-SYNC-PROTOCOL.md` | 同步语义 |
-| `docs/architecture/05-SECURITY.md` | 安全要求 |
+| 文件                                    | 说明                                                      |
+| --------------------------------------- | --------------------------------------------------------- |
+| `packages/shared/src/entities.ts`       | 所有实体 zod schema、表名映射、索引提示 —— **唯一契约**   |
+| `packages/shared/src/sync.ts`           | 同步协议 schema（SyncOp / SyncPushResponse / ChangeRow…） |
+| `packages/shared/src/api.ts`            | 错误码、鉴权 DTO、分页、上下文包 schema                   |
+| `apps/api/migrations/0001_init.sql`     | 数据库结构（已定稿，按它实现）                            |
+| `docs/architecture/03-SYNC-PROTOCOL.md` | 同步语义                                                  |
+| `docs/architecture/05-SECURITY.md`      | 安全要求                                                  |
 
 > **禁止修改** `packages/shared/**`、根目录 `package.json`、`pnpm-workspace.yaml`、`apps/api/migrations/0001_init.sql`。
 > 若发现契约缺陷，在最终报告里列出「建议变更」，由总工裁决。
@@ -105,6 +105,7 @@ export interface Db {
 
 **首次初始化**
 `POST /api/v1/auth/setup` body `{setupToken, password, deviceName}`：
+
 - `users` 表非空 → `409 already_initialized`
 - `setupToken !== env.SETUP_TOKEN` → `403 forbidden`
 - 建用户（PBKDF2-SHA256，310000 次迭代，16 字节盐，32 字节输出，base64 存储）
@@ -112,18 +113,22 @@ export interface Db {
 
 **登录**
 `POST /api/v1/auth/login` `{password, deviceName}`：
+
 - 失败限流：同 IP 15 分钟内失败 ≥ 10 次 → `429 rate_limited`
 - 成功：创建 session，Set-Cookie `detter_session`
 
 **会话 Cookie 规范**
+
 ```
 detter_session=<48 字节 base64url 随机 token>
 HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000; Secure（生产）
 ```
+
 数据库只存 `sha256(token)`。校验时按 hash 查、检查 `expires_at`、滑动续期（剩余 < 7 天则延长 30 天）。
 
 **API Key**
 `Authorization: Bearer dtk_<8位prefix>_<32位secret>`
+
 - 生成时返回一次明文，库内存 `prefix` + `sha256(整串)`
 - 校验：按 prefix 查 → 常量时间比较 hash → 检查 `revoked_at` / `expires_at` → 命中则写 `last_used_at`（每 5 分钟最多写一次，避免打爆 D1）
 - scope：`read` / `write` / `admin`；`GET` 需要 `read`，写操作需要 `write`，API Key 管理需要 `admin`
@@ -132,6 +137,7 @@ HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000; Secure（生产）
 仅对「Cookie 会话」且非 GET 的请求生效：必须带请求头 `x-detter-csrf: 1`，且 `Origin`（若有）必须在允许列表内（`APP_ORIGIN` + 本地开发 `http://127.0.0.1:5173`）。不满足 → `403 csrf_failed`。API Key 调用豁免。
 
 **端点**
+
 - `GET /api/v1/auth/status` → `AuthStatus`（未登录也返回 200，`authenticated:false`）
 - `POST /api/v1/auth/logout`
 - `GET /api/v1/auth/me` → `{user:{id,displayName,timezone}, devices:n}`
@@ -179,6 +185,7 @@ DELETE /api/v1/:collection/:id             软删除
 `collection` 映射：`task→tasks, goal→goals, inbox→inbox, okr→okrs, kr→key-results, kpi→kpis, kpiEntry→kpi-entries, pomodoro→pomodoro-sessions, mindMap→mind-maps, mindNode→mind-nodes, setting→settings`。
 
 要求：
+
 - 列表默认 `deleted_at is null`，按 `updated_at desc` 排序，`limit` 默认 100 最大 500
 - `tasks` 额外支持 `from/to`（`start_at` 或 `due_at` 落在区间）、`status`、`quadrant`、`goalId`、`q`（title LIKE）
 - `kpi-entries` 支持 `kpiId`、`from/to`（date 字符串）
@@ -205,6 +212,7 @@ requestId → logger(仅错误) → cors → bodyLimit(1MB) → 路由
 ### 4.7 配置
 
 `wrangler.toml`：
+
 ```toml
 name = "detter-api"
 main = "src/index.ts"
@@ -216,6 +224,7 @@ database_id = "TODO_REPLACE"
 [vars]
 APP_VERSION = "0.1.0"
 ```
+
 （`database_id` 用占位符，部署时才填；不允许把真实 ID 硬编码进代码。）
 
 `.dev.vars.example` 列出：`SETUP_TOKEN`、`APP_ORIGIN`、`VAPID_PUBLIC_KEY`、`VAPID_PRIVATE_KEY`、`VAPID_SUBJECT`。
@@ -233,6 +242,7 @@ node $pnpm --filter @detter/api test
 ```
 
 测试至少覆盖：
+
 1. setup 只能成功一次（第二次 409）
 2. 密码错误登录 401；10 次后 429
 3. 无 Cookie 访问 `/api/v1/tasks` → 401
@@ -245,6 +255,7 @@ node $pnpm --filter @detter/api test
 10. API Key 只有 `read` scope 时不能 POST
 
 另外手工验证（贴命令与输出）：
+
 ```powershell
 $env:DETTER_DB=".tmp/t01.sqlite"; $env:SETUP_TOKEN="dev-setup-token"
 node apps/api/src/server.ts   # 另开窗口
@@ -258,6 +269,7 @@ curl.exe -s http://127.0.0.1:8787/api/v1/health
 ## 6. 报告要求
 
 最终回复里给出：
+
 1. 文件清单（新增/修改）
 2. `typecheck` / `test` 的实际输出（末尾 20 行）
 3. 手工验证的 curl 输出

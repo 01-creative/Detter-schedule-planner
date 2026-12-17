@@ -5,7 +5,7 @@
  * 避免更新后第一批用户点侧栏时每个页面 chunk 都回源。
  *
  * 用法：
- *   node scripts/prewarm-assets.mjs [baseUrl]
+ *   node scripts/prewarm-assets.mjs <baseUrl>
  *   PREWARM_BASE=https://example.com node scripts/prewarm-assets.mjs
  *
  * 只发 GET，不登录、不触碰任何业务数据；失败不阻断部署（打印失败列表即可）。
@@ -16,11 +16,12 @@ import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const dist = path.join(root, "apps/web/dist");
-const base = (
-  process.argv[2] ??
-  process.env.PREWARM_BASE ??
-  "https://example.com"
-).replace(/\/+$/, "");
+const baseArg = process.argv[2] ?? process.env.PREWARM_BASE;
+if (!baseArg) {
+  console.error("缺少 base URL：node scripts/prewarm-assets.mjs <baseUrl>（或设置 PREWARM_BASE）");
+  process.exit(1);
+}
+const base = baseArg.replace(/\/+$/, "");
 const concurrency = Number(process.env.PREWARM_CONCURRENCY ?? 6);
 const timeoutMs = Number(process.env.PREWARM_TIMEOUT_MS ?? 45_000);
 
