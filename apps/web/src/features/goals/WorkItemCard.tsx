@@ -74,7 +74,8 @@ export function WorkItemCard({
       data-quadrant={quadrant}
       data-plane-hidden={hiddenFromPlane ? "true" : undefined}
       className={cn(
-        // 不能加 overflow-hidden：色板与菜单都是卡片内的绝对定位弹层，会被裁掉
+        // 不能加 overflow-hidden：色板是卡片内绝对定位弹层，会被裁掉；
+        // 「更多操作」菜单已 portal 到 body（见 @detter/ui 的 Menu/Popover）
         "group/work relative rounded-lg border border-border bg-surface-solid shadow-1",
         "transition-[border-color,box-shadow] duration-[var(--dur-1)] hover:border-border-strong",
         (done || dropped) && "opacity-75",

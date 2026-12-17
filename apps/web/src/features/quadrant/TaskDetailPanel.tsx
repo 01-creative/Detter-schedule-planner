@@ -19,6 +19,7 @@ import { TagField } from "./TagField";
 import { taskNumber } from "@/lib/task-label";
 import { fromDatetimeLocalValue, toDatetimeLocalValue } from "./datetime-input";
 import { buildMotionDetail } from "./motion-view";
+import { MotionEditorDialog } from "./MotionEditorDialog";
 
 /**
  * 任务详情面板。
@@ -74,6 +75,7 @@ export function TaskDetailPanel({
    * 父级回填后再与 prop 对齐（切换任务时清空）。
    */
   const [timeDraft, setTimeDraft] = useState<Partial<Record<TimeKey, number | null>>>({});
+  const [motionOpen, setMotionOpen] = useState(false);
   const taskRef = useRef<Task | null>(task);
   taskRef.current = task;
 
@@ -83,6 +85,7 @@ export function TaskDetailPanel({
     setNotes(task.notes);
     setCheckText("");
     setTimeDraft({});
+    setMotionOpen(false);
     // 只在切换任务时重置草稿；任务本身被保存后不要覆盖用户正在输的内容
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [task?.id]);
@@ -151,7 +154,7 @@ export function TaskDetailPanel({
             : "任务详情"
           : "任务详情"
       }
-      description="拖动圆点调整位置；双击圆点切换完成；Ctrl 拖圆点设置运动矢量。"
+      description="拖动圆点调整位置；双击圆点切换完成；在「运动矢量」里选方向和速度（桌面也可 Ctrl 拖圆点）。"
       footer={
         <div className="flex items-center gap-2">
           <Button
@@ -394,11 +397,22 @@ export function TaskDetailPanel({
           )}
         </section>
 
-        {showMotion && (
-          <section aria-label="运动矢量" data-motion-section="">
+        <section aria-label="运动矢量" data-motion-section="">
+          <div className="flex items-center justify-between gap-2">
             <SectionTitle icon={<Activity className="size-3.5" aria-hidden="true" />}>
               运动矢量
             </SectionTitle>
+            <Button
+              size="sm"
+              variant="secondary"
+              data-motion-edit=""
+              onClick={() => setMotionOpen(true)}
+              leftIcon={<Activity className="size-3.5" aria-hidden="true" />}
+            >
+              {showMotion ? "调整矢量" : "设置矢量"}
+            </Button>
+          </div>
+          {showMotion ? (
             <div className="mt-2 space-y-2.5 rounded-lg border border-border bg-surface-sunken/40 p-3">
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
                 <span
@@ -480,8 +494,22 @@ export function TaskDetailPanel({
                 )}
               </div>
             </div>
-          </section>
-        )}
+          ) : (
+            <p className="mt-2 rounded-lg border border-dashed border-border px-3 py-2.5 text-caption text-ink-500">
+              让这个点随时间移动：点「设置矢量」选方向和速度。手机上也能用，不需要 Ctrl 拖拽。
+            </p>
+          )}
+          <MotionEditorDialog
+            task={task}
+            open={motionOpen}
+            now={now}
+            onClose={() => setMotionOpen(false)}
+            onApply={(patch) => {
+              onPatch(task, patch);
+              setMotionOpen(false);
+            }}
+          />
+        </section>
       </div>
     </Sheet>
   );

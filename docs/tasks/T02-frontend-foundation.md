@@ -115,7 +115,7 @@ packages/ui/
 - 桌面（≥ 1024px）：左侧 76px 图标导航栏（可 hover 展开为 220px）+ 顶部 56px 工具条 + 主内容区。四象限页右侧额外 320px 目标栏（T04 填内容，先留 `<aside>` 占位）。
 - 平板（768–1023px）：左侧栏折叠为图标；右侧目标栏改为抽屉。
 - 移动（< 768px）：顶部极简标题 + 底部 5 个 tab（四象限 / 收件箱 / 日历 / 专注 / 更多），右下悬浮「+」快速记录按钮。
-- 顶部工具条：面包屑（当前视图）、全局搜索占位、同步状态徽标、头像菜单。
+- 顶部工具条：面包屑（当前视图）、全局搜索入口、通知中心、AI 助手、同步状态徽标、头像菜单。
 - 页面切换用 `motion` 的 `AnimatePresence` 做淡入上移（120–180ms），**不要**做花哨的转场。
 
 ### 4.3 路由
@@ -263,3 +263,13 @@ node $pnpm --filter @detter/web test
 - 缓存策略（`apps/api/src/lib/cache-control.ts` + `server.ts`）：`/assets/*` 一年 `immutable`；`/`、`/index.html`、SPA 深链 `no-cache`；`/sw.js`、`/precache-manifest.json` 禁止长缓存；`/theme-init.js` `no-cache`；API/`/ai`/`/llms.txt`/`/.well-known` 不覆盖。
 - 部署后需对所有新产物做一次 CDN 预热（`node scripts/prewarm-assets.mjs <baseUrl>`，或设置 `PREWARM_BASE`），避免首批用户请求落到边缘 MISS 后回源。
 - 测试：`app/__tests__/route-loaders.test.ts`（去重/失败重试/组件缓存/课程详情归一化）、`apps/api/tests/cache-control.test.ts`。
+
+---
+
+## 9. 2026-12-18 增补：全局搜索 / 移动端适配 / 浮层修复
+
+- **全局搜索**（`features/search/**` + `stores/ui.ts`）：顶栏搜索框（lg+）、移动端标题栏搜索图标、快捷键 `/`（不抢 Capture 的 Ctrl/Cmd+K）；搜任务（标题/备注/标签/地点/T-编号）、目标（含里程碑）、课程（课程名/老师/课号/备注）、收件箱（原文/解析标题/备注）；空白分词 AND、标题精确/前缀/包含分级、同分按更新时间倒序、每组最多 5 条并显示总数；↑↓/Home/End 选择、Enter 打开、Esc 关闭；数据来自本机 Dexie，离线可搜。任务跳转 `/?task=<id>`，目标 `/okr`，课程 `/courses/:id`，收件箱 `/inbox`。测试：`searchModel.test.ts`（13 条）+ `GlobalSearchDialog.test.tsx`（4 条）。
+- **移动端通知中心**（`components/shell/NotificationCenter.tsx` + `lib/notifications.ts`）：桌面 Popover `role=dialog`（宽 ≤380px）、移动底部 Sheet；标题完整换行、正文 2 行、逐条已读（乐观更新 + 失败重载纠正）、全部已读、提醒设置入口；`limit=20`；设置页「最近提醒」卡片 375px 换行/按钮组换行。测试：NotificationCenter 13 条 + RecentRemindersCard 4 条。
+- **运动矢量移动端入口**（`features/quadrant/MotionEditorDialog.tsx` + `TaskDetailPanel.tsx`）：详情「运动矢量」区块对静止任务常驻；八方向 + 五档速度；确认走 `setMotion`（从现在位置出发，清旧中止点）；桌面 Ctrl 拖圆点、M/N 锁、Shift、预测线右键均保留。测试：`motion-editor.test.tsx`（5 条）。
+- **菜单浮层**（`packages/ui/src/components/{Popover,Menu,floating}.ts`）：Menu 默认 portal 到 body、fixed 定位、视口内 clamp / 下方不够自动上翻、滚动与 resize 重定位、Esc 只关自己并还原焦点；工作项卡片菜单不再被右栏滚动容器截断。测试：floating 17 条 + menu-portal 15 条 + WorkItemCard 新增 1 条。
+- **内联新建取消**（`QuadrantBoard.tsx` + `InlineComposer.tsx`）：Enter 保存；Esc、左键点别处、右键点别处均可取消；右键取消会吞掉这一次 contextmenu，不再误弹任务/空白菜单。

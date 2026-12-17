@@ -5,7 +5,8 @@ import { CornerDownLeft } from "lucide-react";
  * 格内联新建：双击空白 / 点格头「+」时原地出现一个输入框。
  *
  * 不做弹窗，是因为「想到一件事」到「写下来」之间的每一步都在流失注意力；
- * 一个贴着手指的输入框比一个居中对话框快得多。Enter 保存，Esc 取消。
+ * 一个贴着手指的输入框比一个居中对话框快得多。Enter 保存；Esc、左键点别处、
+ * 右键点别处都可以取消（右键取消由 QuadrantBoard 统一捕获，不再弹右键菜单）。
  */
 export interface InlineComposerProps {
   label: string;
@@ -66,7 +67,7 @@ export function InlineComposer({
           className="h-11 -my-2 min-w-0 flex-1 bg-transparent text-body text-ink-900 outline-none placeholder:text-ink-300"
         />
       </div>
-      <p className="mt-1 pl-5 text-micro text-ink-300">Enter 保存 · Esc 取消</p>
+      <p className="mt-1 pl-5 text-micro text-ink-300">Enter 保存 · Esc 或右键别处取消</p>
     </form>
   );
 }

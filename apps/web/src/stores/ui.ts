@@ -71,6 +71,10 @@ interface UIState {
   aiPanelOpen: boolean;
   setAiPanelOpen: (open: boolean) => void;
   toggleAiPanel: () => void;
+
+  /** 全局搜索对话框（顶栏 / 移动端搜索按钮 / `/` 快捷键共用） */
+  searchOpen: boolean;
+  setSearchOpen: (open: boolean) => void;
 }
 
 export const useUIStore = create<UIState>((set) => ({
@@ -101,4 +105,7 @@ export const useUIStore = create<UIState>((set) => ({
   aiPanelOpen: false,
   setAiPanelOpen: (aiPanelOpen) => set({ aiPanelOpen }),
   toggleAiPanel: () => set((state) => ({ aiPanelOpen: !state.aiPanelOpen })),
+
+  searchOpen: false,
+  setSearchOpen: (searchOpen) => set({ searchOpen }),
 }));

@@ -89,3 +89,11 @@ npx web-push generate-vapid-keys
   - 截止/开始真的过了：才说「已过 X」；
   - 恰好现在：现在到期 / 现在开始；≥24 小时用「N天 / N天M小时」。
 - 历史误标数据：`scripts/backfill-notification-lead.mjs [dbPath] [--dry-run]` 只重算标题以「已过」开头的通知（正文/已读状态不动，可重复运行）；上线后已在公网库执行一次。
+
+## 8. 通知中心移动端适配（2026-12-18）
+
+- 顶栏铃铛不再用单行 Menu：桌面 Popover（`role=dialog`，宽 `min(380px, 100vw-1.5rem)`，内部滚动）；移动端（<768px）底部 Sheet（`side="bottom"`，安全区、内部滚动、44px 触控行）。
+- 每条显示未读点、完整可换行标题、正文 2 行预览、独立一行相对时间；点击标记该条已读并跳转（优先 `/?task=<id>`，否则站内 `url`/设置页）；「全部标为已读（n）」与「提醒设置与全部通知」常显。
+- `useNotificationFeed` 拉取 `limit=20`；新增 `markRead(id)`：先本地乐观更新未读数与 `readAt`，再 `POST /reminders/notifications/read {all:false,ids:[id]}`，失败重载纠正；同条去重。
+- 设置页「最近提醒」卡片：头部按钮组 375px 换行、标题去掉 truncate 改 `break-words`、正文与错误文案 `break-words`、行高 ≥44px。
+- 验收：`NotificationCenter.test.tsx`（13 条，含 375 Sheet / 768 / 1440 形态、逐条已读、全部已读、空态、失败纠正与 Esc 回焦）、`RecentRemindersCard.test.tsx`（4 条）；真实浏览器 375 下 `scrollWidth=375=clientWidth`、越界元素 0、长标题两行完整显示。

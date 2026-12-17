@@ -50,7 +50,10 @@ export function RecentRemindersCard() {
     try {
       const updated = await markNotificationsRead(true);
       await refresh();
-      toast({ title: updated > 0 ? `已标记 ${updated} 条为已读` : "没有未读提醒", tone: "success" });
+      toast({
+        title: updated > 0 ? `已标记 ${updated} 条为已读` : "没有未读提醒",
+        tone: "success",
+      });
     } catch (caught) {
       toast({ title: "操作失败", description: errorMessage(caught), tone: "danger" });
     } finally {
@@ -93,7 +96,8 @@ export function RecentRemindersCard() {
             {unread} 条未读
           </Badge>
         )}
-        <div className="ml-auto flex gap-2">
+        {/* 移动端按钮组独占一行并允许换行：375px 下三个按钮放不进同一行时不会横向溢出 */}
+        <div className="ml-auto flex w-full flex-wrap items-center gap-2 sm:w-auto">
           <Button
             size="sm"
             variant="ghost"
@@ -124,7 +128,10 @@ export function RecentRemindersCard() {
       </div>
 
       {error && (
-        <p role="status" className="rounded-md bg-warning-soft px-3 py-2 text-caption text-warning-ink">
+        <p
+          role="status"
+          className="break-words rounded-md bg-warning-soft px-3 py-2 text-caption text-warning-ink"
+        >
           读取通知失败：{error}
         </p>
       )}
@@ -140,18 +147,31 @@ export function RecentRemindersCard() {
               <button
                 type="button"
                 onClick={() => void openItem(item)}
-                className="flex w-full flex-col gap-0.5 py-2 text-left transition-colors hover:bg-surface-sunken/60"
+                className="flex min-h-11 w-full flex-col gap-0.5 py-2 text-left transition-colors hover:bg-surface-sunken/60"
               >
-                <span className="flex items-center gap-2">
+                <span className="flex items-start gap-2">
                   {item.readAt === null ? (
-                    <span aria-label="未读" className="size-1.5 shrink-0 rounded-full bg-danger" />
+                    <span
+                      aria-label="未读"
+                      className="mt-1.5 size-1.5 shrink-0 rounded-full bg-danger"
+                    />
                   ) : (
-                    <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-transparent" />
+                    <span
+                      aria-hidden="true"
+                      className="mt-1.5 size-1.5 shrink-0 rounded-full bg-transparent"
+                    />
                   )}
-                  <span className="min-w-0 flex-1 truncate text-caption text-ink-900">{item.title}</span>
-                  <span className="shrink-0 text-micro text-ink-300">{formatRelative(item.createdAt)}</span>
+                  {/* 标题完整可读：换行而不是 truncate（长标题在 375px 下曾把时间挤出屏幕） */}
+                  <span className="min-w-0 flex-1 break-words text-caption text-ink-900">
+                    {item.title}
+                  </span>
+                  <span className="mt-0.5 shrink-0 text-micro text-ink-300">
+                    {formatRelative(item.createdAt)}
+                  </span>
                 </span>
-                <span className="pl-3.5 text-micro text-ink-400">{item.body}</span>
+                <span className="block break-words pl-3.5 text-micro text-ink-400">
+                  {item.body}
+                </span>
               </button>
             </li>
           ))}

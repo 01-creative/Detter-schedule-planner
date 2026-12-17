@@ -1,30 +1,20 @@
 import { useNavigate, useLocation } from "react-router-dom";
-import {
-  Bell,
-  ChevronRight,
-  LogOut,
-  Monitor,
-  Moon,
-  Search,
-  Settings,
-  Sparkles,
-  Sun,
-} from "lucide-react";
-import { Avatar, Menu, cn, useToast } from "@detter/ui";
+import { ChevronRight, LogOut, Monitor, Moon, Search, Settings, Sparkles, Sun } from "lucide-react";
+import { Avatar, Menu, cn } from "@detter/ui";
 import type { MenuItem } from "@detter/ui";
-import { relativeTime } from "@detter/shared";
 import { useAuth } from "@/app/auth";
 import { getDeviceName } from "@/lib/device";
 import { formatDateLabel } from "@/lib/format";
-import { useNotificationFeed } from "@/lib/notifications";
 import { useUIStore } from "@/stores/ui";
 import { useCaptureStore } from "@/stores/capture";
+import { SearchTrigger } from "@/features/search/SearchTrigger";
+import { NotificationCenter } from "./NotificationCenter";
 import { currentNavItem, viewTitle } from "./nav-items";
 import { SyncBadge } from "./SyncBadge";
 
 /**
  * 顶部工具条。
- * 桌面：56px，毛玻璃，面包屑 + 搜索占位 + 同步状态 + 头像。
+ * 桌面：56px，毛玻璃，面包屑 + 全局搜索 + 通知中心 + AI + 同步状态 + 头像。
  * 移动：52px，只留「当前视图」+ 同步点 + 头像（底部已有 tab，不需要再堆导航）。
  */
 export function TopBar() {
@@ -44,7 +34,7 @@ export function TopBar() {
         </nav>
 
         <div className="ml-auto flex shrink-0 items-center gap-2">
-          <SearchPlaceholder />
+          <SearchTrigger />
           <AiAssistantButton />
           <NotificationBell />
           <SyncBadge />
@@ -69,6 +59,7 @@ export function MobileHeader() {
         <h1 className="truncate text-h2 text-ink-900">{title}</h1>
       </div>
       <div className="ml-auto flex items-center gap-2">
+        <SearchTrigger variant="mobile" />
         <AiAssistantButton compact />
         <NotificationBell compact />
         <SyncBadge compact />
@@ -111,98 +102,11 @@ function AiAssistantButton({ compact = false }: { compact?: boolean }) {
  *
  * 应用内通知是三条提醒渠道里唯一 100% 可靠的一条，但只在「用户能看到」时才成立，
  * 所以把它提到顶栏：任何页面都能看到未读数，点一条就能跳到对应任务。
- * 未登录时不渲染（也没有可轮询的东西）。
+ * 桌面 Popover / 移动底部 Sheet 的形态由 NotificationCenter 决定；
+ * 未登录时不渲染（也没有可轮询的东西）也由它统一处理，这里只保留入口位置。
  */
 function NotificationBell({ compact = false }: { compact?: boolean }) {
-  const { phase, authenticated, offline } = useAuth();
-  const navigate = useNavigate();
-  const feed = useNotificationFeed(phase === "ready" && (authenticated || offline));
-
-  if (!authenticated && !offline) return null;
-
-  const recent = feed.items.slice(0, 4);
-  const items: MenuItem[] = recent.length
-    ? recent.map((item) => ({
-        key: item.id,
-        label: `${item.readAt ? "" : "● "}${item.title} · ${relativeTime(item.createdAt)}`,
-        onSelect: () => {
-          if (item.taskId) navigate(`/?task=${item.taskId}`);
-          else navigate("/settings");
-        },
-      }))
-    : [{ key: "empty", label: "暂时没有新提醒", onSelect: () => {} }];
-
-  items.push({
-    key: "settings",
-    label: "提醒设置与全部通知",
-    icon: <Settings className="size-4" aria-hidden="true" />,
-    onSelect: () => navigate("/settings"),
-  });
-
-  if (feed.unread > 0) {
-    items.push({
-      key: "read-all",
-      label: `全部标为已读（${feed.unread}）`,
-      onSelect: () => void feed.markAllRead(),
-    });
-  }
-
-  const badge = feed.unread > 9 ? "9+" : String(feed.unread);
-
-  return (
-    <Menu
-      align="end"
-      label="提醒"
-      items={items}
-      trigger={
-        <button
-          type="button"
-          aria-label={feed.unread > 0 ? `提醒（${feed.unread} 条未读）` : "提醒"}
-          className="relative flex size-11 items-center justify-center rounded-md text-ink-500 transition-colors duration-[var(--dur-1)] hover:bg-surface-sunken hover:text-ink-900"
-        >
-          <Bell className={compact ? "size-4" : "size-[18px]"} aria-hidden="true" />
-          {feed.unread > 0 && (
-            <span className="absolute right-1.5 top-1.5 flex min-w-4 items-center justify-center rounded-full bg-danger px-1 text-[10px] font-strong leading-4 text-white">
-              {badge}
-            </span>
-          )}
-        </button>
-      }
-    />
-  );
-}
-
-function SearchPlaceholder() {
-  const { toast } = useToast();
-  return (
-    <>
-      <button
-        type="button"
-        aria-label="全局搜索（即将上线）"
-        onClick={() =>
-          toast({
-            title: "全局搜索还在路上",
-            description: "现在用 Ctrl/Cmd + K 直接记一条更快",
-          })
-        }
-        className="hidden h-9 w-56 items-center gap-2 rounded-md border border-border bg-surface-solid px-3 text-caption text-ink-300 transition-colors duration-[var(--dur-1)] hover:border-border-strong hover:text-ink-500 lg:flex xl:w-64"
-      >
-        <Search className="size-3.5" aria-hidden="true" />
-        <span className="truncate">搜索任务、目标…</span>
-        <span className="ml-auto rounded border border-border px-1 text-micro">即将上线</span>
-      </button>
-      <button
-        type="button"
-        aria-label="全局搜索（即将上线）"
-        onClick={() =>
-          toast({ title: "全局搜索还在路上", description: "现在用 Ctrl/Cmd + K 直接记一条更快" })
-        }
-        className="inline-flex size-9 items-center justify-center rounded-md border border-border bg-surface-solid text-ink-500 transition-colors duration-[var(--dur-1)] hover:border-border-strong hover:text-ink-900 lg:hidden"
-      >
-        <Search className="size-4" aria-hidden="true" />
-      </button>
-    </>
-  );
+  return <NotificationCenter compact={compact} />;
 }
 
 /** 头像菜单：外观切换 + 设置 + 退出。退出是危险动作，用红色并在最后。 */

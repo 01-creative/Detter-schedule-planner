@@ -404,6 +404,48 @@ export function QuadrantBoard() {
 
   const cancelInline = useCallback(() => setInline(null), []);
 
+  /**
+   * 内联新建的「点别处 / 右键别处」取消。
+   *
+   * 只靠输入框里的 Esc 不够：输入框一失焦、或者用户顺手去点别的任务，输入框就悬在
+   * 平面上等人按 Esc，不符合操作习惯。这里统一：
+   * - 左键点在输入框外（平面 / 卡片 / 侧栏 / 空白）→ 取消；
+   * - 右键点在输入框外 → 取消，同时吃掉这次 contextmenu，不再弹任务/空白菜单；
+   * - Esc → 无论焦点在哪都取消（输入框自己的 Esc 处理仍保留）。
+   * 右键的 pointerdown 不在这里处理，交给随后的 contextmenu 一起吞掉，避免
+   * 先取消后 re-render 把监听卸掉、右键菜单又弹出来。
+   */
+  useEffect(() => {
+    if (!inline) return;
+    const insideComposer = (target: EventTarget | null) =>
+      target instanceof Element && Boolean(target.closest("[data-plane-composer]"));
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.button === 2) return;
+      if (insideComposer(event.target)) return;
+      cancelInline();
+    };
+    const onContextMenu = (event: MouseEvent) => {
+      if (insideComposer(event.target)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      cancelInline();
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      cancelInline();
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("contextmenu", onContextMenu, true);
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("contextmenu", onContextMenu, true);
+      document.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [inline, cancelInline]);
+
   /* ------------------------------- 右键菜单 ------------------------------- */
 
   const handleTaskContextMenu = useCallback((task: Task, event: ReactMouseEvent<HTMLElement>) => {

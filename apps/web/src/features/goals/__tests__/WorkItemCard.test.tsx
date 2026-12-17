@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { TaskSchema } from "@detter/shared";
 import type { Task } from "@detter/shared";
@@ -112,6 +112,31 @@ describe("WorkItemCard", () => {
     await userEvent.click(screen.getByRole("button", { name: "「交高数作业」更多操作" }));
     await userEvent.click(screen.getByRole("menuitem", { name: "删除" }));
     expect(onDelete).toHaveBeenCalledWith(task);
+  });
+
+  it("更多操作菜单 portal 到 body（不在卡片 DOM 内），点卡片空白会关闭；色板仍在卡片内", async () => {
+    const task = makeTask();
+    const { container } = renderCard(task);
+    const card = container.querySelector("[data-work-item='task-1']");
+    expect(card).not.toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "「交高数作业」更多操作" }));
+    const menu = screen.getByRole("menu", { name: "「交高数作业」操作" });
+    // 线上问题：菜单原本是卡片里的 absolute 面板，会被右栏 overflow-y-auto 裁掉
+    expect(card!.contains(menu)).toBe(false);
+    expect(menu.parentElement).toBe(document.body);
+    expect(menu.style.position).toBe("fixed");
+
+    // 菜单开着时点击原卡片空白处 → 关闭
+    await userEvent.click(card!);
+    await waitFor(() =>
+      expect(screen.queryByRole("menu", { name: "「交高数作业」操作" })).toBeNull(),
+    );
+
+    // 颜色色板保持非 portal（仍在卡片内），未被本次改动波及
+    await userEvent.click(screen.getByRole("button", { name: "设置「交高数作业」的颜色" }));
+    const palette = screen.getByRole("dialog", { name: "「交高数作业」的颜色" });
+    expect(card!.contains(palette)).toBe(true);
   });
 
   it("已完成的任务：菜单里是「取消完成」，标题划线", () => {

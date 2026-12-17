@@ -22,6 +22,8 @@ export interface NotificationFeedItem {
   readAt: number | null;
 }
 
+/** 通知中心一次取最近 20 条：够翻到最近几天，再早的去设置页/按需加 limit。 */
+const FEED_LIMIT = 20;
 const POLL_INTERVAL_MS = 30_000;
 
 interface FeedState {
@@ -32,16 +34,23 @@ interface FeedState {
 
 export function useNotificationFeed(enabled: boolean): FeedState & {
   reload: () => Promise<void>;
+  /** 单条标记已读：本地先乐观更新（红点立刻减 1），服务端失败再重载纠正。 */
+  markRead: (id: string) => Promise<void>;
   markAllRead: () => Promise<void>;
 } {
   const [state, setState] = useState<FeedState>({ items: [], unread: 0, loaded: false });
   const mounted = useRef(true);
+  // 事件回调里读最新快照：同一帧快速点两条时，不能拿渲染时的旧 unread 去算。
+  const stateRef = useRef(state);
+  stateRef.current = state;
+  // 同一条正在请求中：避免双击发两次、乐观扣两次。
+  const inFlight = useRef(new Set<string>());
 
   const load = useCallback(async () => {
     if (!enabled) return;
     try {
       const data = await api.get<{ items: NotificationFeedItem[]; unreadCount: number }>(
-        "/reminders/notifications?limit=5",
+        `/reminders/notifications?limit=${FEED_LIMIT}`,
       );
       if (!mounted.current) return;
       setState({ items: data.items ?? [], unread: data.unreadCount ?? 0, loaded: true });
@@ -50,6 +59,41 @@ export function useNotificationFeed(enabled: boolean): FeedState & {
       if (mounted.current) setState((prev) => ({ ...prev, loaded: true }));
     }
   }, [enabled]);
+
+  const markRead = useCallback(
+    async (id: string) => {
+      const current = stateRef.current.items.find((item) => item.id === id);
+      // 已读条目只跳转，不再打服务端
+      if (current && current.readAt !== null) return;
+      if (inFlight.current.has(id)) return;
+      inFlight.current.add(id);
+
+      const readAt = Date.now();
+      setState((prev) => {
+        const target = prev.items.find((item) => item.id === id);
+        const wasUnread = target ? target.readAt === null : false;
+        return {
+          ...prev,
+          items: prev.items.map((item) =>
+            item.id === id && item.readAt === null ? { ...item, readAt } : item,
+          ),
+          unread: wasUnread ? Math.max(0, prev.unread - 1) : prev.unread,
+        };
+      });
+
+      try {
+        await api.post("/reminders/notifications/read", { all: false, ids: [id] });
+        // 列表里没有这条（比如刚好被轮询换掉）时，本地没扣未读数，重新拉一次对齐
+        if (!current) await load();
+      } catch {
+        // 失败不阻塞跳转：重新拉一次，把乐观改掉的未读数/readAt 纠正回来
+        await load();
+      } finally {
+        inFlight.current.delete(id);
+      }
+    },
+    [load],
+  );
 
   const markAllRead = useCallback(async () => {
     try {
@@ -80,5 +124,5 @@ export function useNotificationFeed(enabled: boolean): FeedState & {
     };
   }, [enabled, load]);
 
-  return { ...state, reload: load, markAllRead };
+  return { ...state, reload: load, markRead, markAllRead };
 }
