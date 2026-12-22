@@ -1,13 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { MindNodeSchema } from "@detter/shared";
 import type { MindNode } from "@detter/shared";
-import {
-  buildMindTree,
-  canReparent,
-  isDescendant,
-  nextSortIndex,
-  subtreeIds,
-} from "../tree";
+import { buildMindTree, canReparent, isDescendant, nextSortIndex, subtreeIds } from "../tree";
 
 /**
  * 父子关系是导图里最容易出脏数据的地方（同步冲突、脏 parentId、拖拽成环）。
@@ -49,6 +43,20 @@ describe("buildMindTree", () => {
     expect(tree.sideOf.get("r2")).toBe(1);
     expect(tree.sideOf.get("deep")).toBe(-1);
     expect(tree.depthOf.get("deep")).toBe(2);
+  });
+
+  it("根的直接子节点显式 side 优先于 sortIndex 奇偶：插入兄弟不会换边", () => {
+    const tree = buildMindTree([
+      makeNode({ id: "root", parentId: null, sortIndex: 0 }),
+      makeNode({ id: "r0", parentId: "root", sortIndex: 0, side: 1 }),
+      makeNode({ id: "r1", parentId: "root", sortIndex: 0.5, side: 1 }),
+      makeNode({ id: "l1", parentId: "root", sortIndex: 1, side: -1 }),
+      makeNode({ id: "deep", parentId: "r1", sortIndex: 0 }),
+    ]);
+    expect(tree.sideOf.get("r0")).toBe(1);
+    expect(tree.sideOf.get("r1")).toBe(1);
+    expect(tree.sideOf.get("l1")).toBe(-1);
+    expect(tree.sideOf.get("deep")).toBe(1);
   });
 
   it("parentId 指向不存在的节点时被根收养，不会从画布上消失", () => {

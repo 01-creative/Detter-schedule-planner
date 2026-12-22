@@ -1,5 +1,13 @@
 import { uuidv7 } from "@detter/shared";
-import type { Goal, MindMap, MindMapInput, MindNode, MindNodeInput, MindNodeKind, Task } from "@detter/shared";
+import type {
+  Goal,
+  MindMap,
+  MindMapInput,
+  MindNode,
+  MindNodeInput,
+  MindNodeKind,
+  Task,
+} from "@detter/shared";
 import { executeCommand } from "@/commands/executor";
 import { db } from "@/db";
 import { deleteEntity, getEntity, saveEntity } from "@/db/repo";
@@ -99,6 +107,12 @@ export interface CreateNodeOptions {
   parentId: string | null;
   text?: string;
   sortIndex?: number;
+  /** 根节点直接子节点的显式左右侧；null/缺省走 sortIndex 奇偶 */
+  side?: 1 | -1 | null;
+  /** 新节点初始位置（仅 pinned 时由布局采用） */
+  x?: number;
+  y?: number;
+  pinned?: boolean;
   kind?: MindNodeKind;
   refId?: string | null;
   color?: string | null;
@@ -107,21 +121,25 @@ export interface CreateNodeOptions {
 export const NEW_NODE_TEXT = "新节点";
 export const DEFAULT_ROOT_TEXT = "新的目标";
 
-export function buildNodeInput(options: CreateNodeOptions, now: number = Date.now()): MindNodeInput {
+export function buildNodeInput(
+  options: CreateNodeOptions,
+  now: number = Date.now(),
+): MindNodeInput {
   return {
     id: uuidv7(now),
     mapId: options.mapId,
     parentId: options.parentId,
     text: options.text?.slice(0, 500) ?? NEW_NODE_TEXT,
     // 0/0 + pinned=false = 交给自动布局
-    x: 0,
-    y: 0,
-    pinned: false,
+    x: options.x ?? 0,
+    y: options.y ?? 0,
+    pinned: options.pinned ?? false,
     kind: options.kind ?? "idea",
     refId: options.refId ?? null,
     color: options.color ?? null,
     collapsed: false,
     sortIndex: options.sortIndex ?? 0,
+    side: options.side ?? null,
     createdAt: now,
     updatedAt: now,
   };
@@ -161,8 +179,12 @@ export function pinNode(node: MindNode, x: number, y: number): Promise<MindNode>
  * 清空坐标是有意的：用户表达的是「这个节点该挂在这里」，而不是「把它摆在这儿」。
  * 若保留拖拽落点，节点会变成 pinned，之后新增兄弟节点时它不会跟着重排。
  */
-export function reparentNode(node: MindNode, parentId: string, sortIndex: number): Promise<MindNode> {
-  return patchNode(node, { parentId, sortIndex, x: 0, y: 0, pinned: false });
+export function reparentNode(
+  node: MindNode,
+  parentId: string,
+  sortIndex: number,
+): Promise<MindNode> {
+  return patchNode(node, { parentId, sortIndex, x: 0, y: 0, pinned: false, side: null });
 }
 
 /** 批量移动的落点：拖动、整理、撤销整理都产出这个形状。 */
@@ -228,7 +250,10 @@ export interface ConvertResult {
  * 任务进 Q2（重要不紧急）是产品取向：从目标拆出来的事默认是「该安排时间」的，
  * 而不是「马上做」。goalId 沿用导图的目标，这样四象限里它能挂回同一条目标线。
  */
-export async function convertNodeToTask(node: MindNode, goalId: string | null): Promise<ConvertResult> {
+export async function convertNodeToTask(
+  node: MindNode,
+  goalId: string | null,
+): Promise<ConvertResult> {
   const now = Date.now();
   const taskRow = await saveEntity(
     "task",
@@ -292,7 +317,10 @@ export interface GenerateFromGoalResult {
  * 上限 12 不是随便定的：目标下挂几十个任务时，全铺开只会得到一张读不出结构的图；
  * 12 个大致对应「一眼能扫完」的屏幕高度。
  */
-export async function generateFromGoal(goal: Goal, tasks: readonly Task[]): Promise<GenerateFromGoalResult> {
+export async function generateFromGoal(
+  goal: Goal,
+  tasks: readonly Task[],
+): Promise<GenerateFromGoalResult> {
   const map = await createMindMap({ title: goal.title, goalId: goal.id });
   const root = await createNode({
     mapId: map.id,

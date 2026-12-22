@@ -19,7 +19,14 @@ import {
   type Camera,
   type ViewportSize,
 } from "./camera";
-import { cullLayout, edgePath, layoutMindMap, type LayoutNode, type MindLayout } from "./layout";
+import {
+  cullLayout,
+  edgePath,
+  estimateNodeSize,
+  layoutMindMap,
+  type LayoutNode,
+  type MindLayout,
+} from "./layout";
 import {
   findNodeAt,
   midpoint,
@@ -67,6 +74,8 @@ import {
   saveViewport,
 } from "./mindmap-actions";
 import { canReparent, nextSortIndex, subtreeIds } from "./tree";
+import { horizontalTargetId } from "./navigation";
+import { planNewNodePlacement } from "./placement";
 import { CanvasControls } from "./CanvasControls";
 import { MindEdges } from "./MindEdges";
 import { MindNodeCard, type EditIntent } from "./MindNodeCard";
@@ -181,6 +190,7 @@ const CULL_MARGIN = 400;
 const VIEWPORT_PADDING = 72;
 /** 「撤销整理」的存在时长：与 quadrant/UndoBar 的 5 秒一致 */
 const TIDY_UNDO_MS = 5_000;
+const NEW_NODE_SIZE = estimateNodeSize(NEW_NODE_TEXT);
 
 function hasSavedViewport(map: MindMap): boolean {
   return map.viewportX !== 0 || map.viewportY !== 0 || map.viewportZoom !== 1;
@@ -1072,6 +1082,33 @@ export function MindMapStage({
     setEditingId(layoutNode.id);
   }, []);
 
+  const addChildTo = useCallback(
+    (parent: LayoutNode) => {
+      if (parent.node.collapsed) void patchNode(parent.node, { collapsed: false });
+      const plan = planNewNodePlacement({
+        mode: "child",
+        layout,
+        reference: parent,
+        width: NEW_NODE_SIZE.width,
+        height: NEW_NODE_SIZE.height,
+      });
+      void createNode({
+        mapId: mapRef.current.id,
+        parentId: parent.id,
+        text: NEW_NODE_TEXT,
+        sortIndex: plan.sortIndex,
+        side: plan.side,
+        x: plan.x,
+        y: plan.y,
+        pinned: plan.pinned,
+      }).then((node) => {
+        setSelectedIds([node.id]);
+        setEditingId(node.id);
+      });
+    },
+    [layout],
+  );
+
   const handleEditEnd = useCallback(
     (layoutNode: LayoutNode, text: string | null, intent: EditIntent) => {
       setEditingId(null);
@@ -1080,40 +1117,19 @@ export function MindMapStage({
         void renameNode(layoutNode.node, text);
       }
       if (intent === "child") {
-        const parent = layoutNode.node;
-        const sortIndex = nextSortIndex(layout.tree, parent.id);
-        if (parent.collapsed) void patchNode(parent, { collapsed: false });
-        void createNode({
-          mapId: mapRef.current.id,
-          parentId: parent.id,
-          text: NEW_NODE_TEXT,
-          sortIndex,
-        }).then((node) => {
-          setSelectedIds([node.id]);
-          setEditingId(node.id);
-        });
+        addChildTo(layoutNode);
       }
     },
-    [layout.tree],
+    [addChildTo],
   );
 
   const createChildOf = useCallback(
     (parentId: string) => {
-      const parent = layout.tree.byId.get(parentId);
+      const parent = layout.byId.get(parentId);
       if (!parent) return;
-      if (parent.collapsed) void patchNode(parent, { collapsed: false });
-      const sortIndex = nextSortIndex(layout.tree, parentId);
-      void createNode({
-        mapId: mapRef.current.id,
-        parentId,
-        text: NEW_NODE_TEXT,
-        sortIndex,
-      }).then((node) => {
-        setSelectedIds([node.id]);
-        setEditingId(node.id);
-      });
+      addChildTo(parent);
     },
-    [layout.tree],
+    [addChildTo, layout.byId],
   );
 
   /** 极端情况：节点被删光后重新起一棵树 */
@@ -1139,18 +1155,30 @@ export function MindMapStage({
       }
       if (layoutNode.node.collapsed) void patchNode(layoutNode.node, { collapsed: false });
       // 插在选中的那个后面：用 0.5 的步长，避免为了插入而重写整排兄弟
-      const sortIndex = layoutNode.node.sortIndex + 0.5;
+      const parent = layout.byId.get(parentId) ?? null;
+      const plan = planNewNodePlacement({
+        mode: "sibling",
+        layout,
+        reference: layoutNode,
+        parent,
+        width: NEW_NODE_SIZE.width,
+        height: NEW_NODE_SIZE.height,
+      });
       void createNode({
         mapId: mapRef.current.id,
         parentId,
         text: NEW_NODE_TEXT,
-        sortIndex,
+        sortIndex: plan.sortIndex,
+        side: plan.side,
+        x: plan.x,
+        y: plan.y,
+        pinned: plan.pinned,
       }).then((node) => {
         setSelectedIds([node.id]);
         setEditingId(node.id);
       });
     },
-    [createChildOf],
+    [createChildOf, layout],
   );
 
   const removeNode = useCallback(
@@ -1287,13 +1315,19 @@ export function MindMapStage({
         event.preventDefault();
         const delta = event.key === "ArrowDown" ? 1 : -1;
         const nextIndex = (siblingIndex + delta + siblingIds.length) % siblingIds.length;
-        setSelectedIds([siblingIds[nextIndex]!]);
-      } else if (event.key === "ArrowRight" && selected.childIds.length > 0) {
+        const nextId = siblingIds[nextIndex]!;
+        setSelectedIds([nextId]);
+        cardRefs.current.get(nextId)?.focus({ preventScroll: true });
+      } else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+        const targetId = horizontalTargetId(
+          layout,
+          selected.id,
+          event.key === "ArrowLeft" ? -1 : 1,
+        );
+        if (!targetId) return;
         event.preventDefault();
-        setSelectedIds([selected.childIds[0]!]);
-      } else if (event.key === "ArrowLeft" && selected.parentId) {
-        event.preventDefault();
-        setSelectedIds([selected.parentId]);
+        setSelectedIds([targetId]);
+        cardRefs.current.get(targetId)?.focus({ preventScroll: true });
       }
     };
 
@@ -1471,8 +1505,8 @@ export function MindMapStage({
       <div className="pointer-events-none absolute bottom-3 left-3 hidden max-w-[60%] items-center gap-2 text-micro text-ink-300 md:flex">
         <MousePointerClick className="size-3" aria-hidden="true" />
         <span>
-          双击编辑 · Tab 子节点 · Enter 兄弟节点 · Delete 删除 · Shift 拖拽带走整棵子树 ·
-          左键拖空白平移 · Shift 拖空白框选
+          双击编辑 · Tab 子节点 · Enter 兄弟节点 · ←/→ 按左右侧跳父/子 · Delete 删除 · Shift
+          拖拽带走整棵子树 · 左键拖空白平移 · Shift 拖空白框选
         </span>
       </div>
 

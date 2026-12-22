@@ -462,6 +462,14 @@ export const MindNodeSchema = z.object({
   color: z.string().nullable().default(null),
   collapsed: z.boolean().default(false),
   sortIndex: z.number().default(0),
+  /**
+   * 根节点直接子节点的左右侧（+1 右 / -1 左）；null 时沿用旧的 sortIndex 奇偶规则。
+   * 显式存下来后，插入兄弟用 sortIndex + 0.5 也不会因为奇偶变化被甩到另一侧。
+   */
+  side: z
+    .union([z.literal(-1), z.literal(1)])
+    .nullable()
+    .default(null),
 });
 export type MindNode = z.infer<typeof MindNodeSchema>;
 export type MindNodeInput = z.input<typeof MindNodeSchema>;

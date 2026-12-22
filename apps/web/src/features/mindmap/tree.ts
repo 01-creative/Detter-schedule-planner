@@ -92,16 +92,19 @@ export function buildMindTree(input: readonly MindNode[]): MindTree {
   // 没有根（例如父子链是个完整的环）时，取最早创建的那个当根，保证有东西可画
   let effectiveRoot = rootId;
   if (!effectiveRoot && byId.size > 0) {
-    effectiveRoot = [...byId.values()].reduce((best, node) => {
-      if (!best) return node.id;
-      const a = byId.get(best)!;
-      return compareSiblings(
-        { sortIndex: node.sortIndex, createdAt: node.createdAt, id: node.id },
-        { sortIndex: a.sortIndex, createdAt: a.createdAt, id: a.id },
-      ) < 0
-        ? node.id
-        : best;
-    }, null as string | null);
+    effectiveRoot = [...byId.values()].reduce(
+      (best, node) => {
+        if (!best) return node.id;
+        const a = byId.get(best)!;
+        return compareSiblings(
+          { sortIndex: node.sortIndex, createdAt: node.createdAt, id: node.id },
+          { sortIndex: a.sortIndex, createdAt: a.createdAt, id: a.id },
+        ) < 0
+          ? node.id
+          : best;
+      },
+      null as string | null,
+    );
     parentOf.set(effectiveRoot!, null);
   }
 
@@ -181,8 +184,13 @@ export function buildMindTree(input: readonly MindNode[]): MindTree {
       // 倒序入栈，出栈时才是 sortIndex 正序
       for (let index = children.length - 1; index >= 0; index -= 1) {
         const childId = children[index]!;
+        const childNode = byId.get(childId)!;
         const side: NodeSide | 0 =
-          current.side === 0 ? ((byId.get(childId)!.sortIndex % 2 === 0 ? 1 : -1) as NodeSide) : current.side;
+          current.side === 0
+            ? childNode.side === 1 || childNode.side === -1
+              ? childNode.side
+              : ((childNode.sortIndex % 2 === 0 ? 1 : -1) as NodeSide)
+            : current.side;
         stack.push({ id: childId, depth: current.depth + 1, side, hidden: nextHidden });
       }
     }
