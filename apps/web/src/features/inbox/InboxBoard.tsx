@@ -5,7 +5,9 @@ import { Button, Dialog, cn, useToast } from "@detter/ui";
 import { EmptyState } from "@/components/common/EmptyState";
 import { LoadingState } from "@/components/common/LoadingState";
 import { PageHeading } from "@/components/common/PageHeading";
+import { db } from "@/db";
 import { useActiveGoals, useInboxItems, useTasks } from "@/db/hooks";
+import { hasVisibleOverlay } from "@/lib/overlay";
 import { useCaptureStore } from "@/stores/capture";
 import { InboxCard } from "./InboxCard";
 import { UndoBar, type UndoOffer } from "./UndoBar";
@@ -18,6 +20,7 @@ import {
   removeItem,
   reparseItem,
   restoreItem,
+  restoreTriage,
   revertTask,
   splitItem,
   triageItem,
@@ -47,9 +50,30 @@ const EMPTY_SIGNAL: { duplicate: SimilarTask | null; conflict: ConflictHit | nul
   conflict: null,
 };
 
+class StaleRedoError extends Error {}
+
 function short(text: string, max = 14): string {
   const clean = text.replace(/\s+/g, " ").trim();
   return clean.length > max ? `${clean.slice(0, max)}…` : clean;
+}
+
+/** 收件箱 / 任务的数据指纹：重做前确认撤销后没有新的编辑或创建。 */
+async function inboxDataSignature(): Promise<string> {
+  const [items, tasks] = await Promise.all([db.inbox.toArray(), db.tasks.toArray()]);
+  const itemPart = items
+    .slice()
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map(
+      (item) =>
+        `${item.id}:${item.updatedAt}:${item.deletedAt ?? ""}:${item.status}:${item.taskId ?? ""}:${item.rawText}`,
+    )
+    .join("|");
+  const taskPart = tasks
+    .slice()
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map((task) => `${task.id}:${task.updatedAt}:${task.deletedAt ?? ""}`)
+    .join("|");
+  return `${itemPart}##${taskPart}`;
 }
 
 export function InboxBoard() {
@@ -70,9 +94,15 @@ export function InboxBoard() {
 
   const undoTimer = useRef<number | undefined>(undefined);
   const undoRun = useRef<(() => Promise<void>) | null>(null);
+  const redoTimer = useRef<number | undefined>(undefined);
+  const redoRun = useRef<(() => Promise<void>) | null>(null);
+  const redoNext = useRef<(() => Promise<void>) | null>(null);
 
   useEffect(() => {
-    return () => window.clearTimeout(undoTimer.current);
+    return () => {
+      window.clearTimeout(undoTimer.current);
+      window.clearTimeout(redoTimer.current);
+    };
   }, []);
 
   const now = Date.now();
@@ -94,42 +124,128 @@ export function InboxBoard() {
     return map;
   }, [pending, goals, tasks, now]);
 
-  const offerUndo = useCallback((message: string, run: () => Promise<void>) => {
-    window.clearTimeout(undoTimer.current);
-    undoRun.current = run;
-    setUndo({ id: Date.now(), message });
-    undoTimer.current = window.setTimeout(() => setUndo(null), 6000);
-  }, []);
+  const offerUndo = useCallback(
+    (message: string, run: () => Promise<void>, redo?: () => Promise<void>) => {
+      window.clearTimeout(undoTimer.current);
+      window.clearTimeout(redoTimer.current);
+      redoRun.current = null;
+      redoNext.current = redo ?? null;
+      undoRun.current = run;
+      setUndo({ id: Date.now(), message });
+      undoTimer.current = window.setTimeout(() => {
+        undoRun.current = null;
+        redoNext.current = null;
+        setUndo(null);
+      }, 6000);
+    },
+    [],
+  );
 
   const dismissUndo = useCallback(() => {
     window.clearTimeout(undoTimer.current);
     undoRun.current = null;
+    redoNext.current = null;
     setUndo(null);
   }, []);
 
   const applyUndo = useCallback(async () => {
     const run = undoRun.current;
+    const redo = redoNext.current;
     window.clearTimeout(undoTimer.current);
     undoRun.current = null;
+    redoNext.current = null;
     setUndo(null);
     if (!run) return;
     try {
       await run();
-      toast({ title: "已撤销", tone: "success" });
+      if (redo) {
+        const baseline = await inboxDataSignature().catch(() => null);
+        redoRun.current = async () => {
+          if (baseline !== null) {
+            const current = await inboxDataSignature().catch(() => null);
+            if (current !== baseline) {
+              throw new StaleRedoError();
+            }
+          }
+          await redo();
+        };
+        if (redoTimer.current) window.clearTimeout(redoTimer.current);
+        redoTimer.current = window.setTimeout(() => {
+          redoTimer.current = undefined;
+          redoRun.current = null;
+        }, 6000);
+        toast({ title: "已撤销", description: "按 Ctrl+Y 可重做", tone: "success" });
+      } else {
+        toast({ title: "已撤销", tone: "success" });
+      }
     } catch {
       toast({ title: "撤销失败，请手动改回去", tone: "danger" });
     }
   }, [toast]);
+
+  const applyRedo = useCallback(async () => {
+    if (redoTimer.current) {
+      window.clearTimeout(redoTimer.current);
+      redoTimer.current = undefined;
+    }
+    const run = redoRun.current;
+    redoRun.current = null;
+    if (!run) return;
+    try {
+      await run();
+      toast({ title: "已重做", tone: "success" });
+    } catch (error) {
+      if (error instanceof StaleRedoError) {
+        toast({ title: "内容已经变化，无法重做", tone: "danger" });
+      } else {
+        toast({ title: "重做失败，请手动操作一次", tone: "danger" });
+      }
+    }
+  }, [toast]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
+      if (hasVisibleOverlay()) return;
+      const target = event.target;
+      if (
+        target instanceof Element &&
+        target.closest("input, textarea, select, [contenteditable='true']")
+      ) {
+        return;
+      }
+      const key = event.key.toLowerCase();
+      if (key === "z" && !event.shiftKey) {
+        if (!undoRun.current) return;
+        event.preventDefault();
+        void applyUndo();
+        return;
+      }
+      if (key === "y" || (key === "z" && event.shiftKey)) {
+        if (!redoRun.current) return;
+        event.preventDefault();
+        void applyRedo();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [applyRedo, applyUndo]);
 
   const handleQuickTriage = useCallback(
     async (item: InboxItem) => {
       setBusy(true);
       try {
         const task = await triageItem(item);
-        offerUndo(`已把「${short(item.rawText)}」变成任务`, async () => {
-          await revertTask(task.id);
-          await restoreItem(item);
-        });
+        offerUndo(
+          `已把「${short(item.rawText)}」变成任务`,
+          async () => {
+            await revertTask(task.id);
+            await restoreItem(item);
+          },
+          async () => {
+            await restoreTriage(item, task);
+          },
+        );
       } catch (error) {
         toast({
           title: "没能建成任务",
@@ -148,9 +264,15 @@ export function InboxBoard() {
       setBusy(true);
       try {
         await archiveItem(item);
-        offerUndo(`已归档「${short(item.rawText)}」`, async () => {
-          await restoreItem(item);
-        });
+        offerUndo(
+          `已归档「${short(item.rawText)}」`,
+          async () => {
+            await restoreItem(item);
+          },
+          async () => {
+            await archiveItem(item);
+          },
+        );
       } catch {
         toast({ title: "归档失败，稍后再试", tone: "danger" });
       } finally {
@@ -165,9 +287,15 @@ export function InboxBoard() {
       setBusy(true);
       try {
         await removeItem(item);
-        offerUndo(`已删除「${short(item.rawText)}」`, async () => {
-          await restoreItem(item);
-        });
+        offerUndo(
+          `已删除「${short(item.rawText)}」`,
+          async () => {
+            await restoreItem(item);
+          },
+          async () => {
+            await removeItem(item);
+          },
+        );
       } catch {
         toast({ title: "删除失败，稍后再试", tone: "danger" });
       } finally {
@@ -217,6 +345,10 @@ export function InboxBoard() {
             for (const row of result.created) await removeItem(row);
             await restoreItem(original);
           },
+          async () => {
+            for (const row of result.created) await restoreItem(row);
+            await removeItem(original);
+          },
         );
       } catch (error) {
         toast({
@@ -243,9 +375,15 @@ export function InboxBoard() {
     const originals = selectedItems.map((item) => ({ ...item }));
     try {
       const merged = await mergeItems(originals);
-      offerUndo(`已把 ${originals.length} 条合并成「${short(merged.rawText)}」`, async () => {
-        for (const original of originals) await restoreItem(original);
-      });
+      offerUndo(
+        `已把 ${originals.length} 条合并成「${short(merged.rawText)}」`,
+        async () => {
+          for (const original of originals) await restoreItem(original);
+        },
+        async () => {
+          await mergeItems(originals);
+        },
+      );
       setSelected([]);
       setSelectMode(false);
     } catch (error) {
@@ -551,10 +689,16 @@ export function InboxBoard() {
           if (!open) setTriageTarget(null);
         }}
         onSaved={(item, task) => {
-          offerUndo(`已把「${short(item.rawText)}」变成任务`, async () => {
-            await revertTask(task.id);
-            await restoreItem(item);
-          });
+          offerUndo(
+            `已把「${short(item.rawText)}」变成任务`,
+            async () => {
+              await revertTask(task.id);
+              await restoreItem(item);
+            },
+            async () => {
+              await restoreTriage(item, task);
+            },
+          );
           setTriageTarget(null);
         }}
       />

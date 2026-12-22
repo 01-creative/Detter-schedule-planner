@@ -19,8 +19,21 @@ const moveSchema = z.object({
   id: z.string().min(1),
   x: z.number().finite(),
   y: z.number().finite(),
-  /** 落库后是否固定；拖动 / 整理都写 true，撤销整理时按快照回填 */
+  /** 旧字段：落库后是否固定；新调用方用 locked / offsetX / offsetY */
   pinned: z.boolean().default(true),
+  /** 硬固定：位置用 x/y 绝对坐标 */
+  locked: z.boolean().optional(),
+  /** 软偏移：相对自动布局基准的位移 */
+  offsetX: z.number().finite().optional(),
+  offsetY: z.number().finite().optional(),
+  /** 根节点直接子节点 / 任意节点的左右侧 */
+  side: z
+    .union([z.literal(-1), z.literal(1)])
+    .nullable()
+    .optional(),
+  /** 改父级（重挂） */
+  parentId: z.string().nullable().optional(),
+  sortIndex: z.number().optional(),
 });
 
 export const mindmapMoveNodes = defineCommand({
@@ -34,7 +47,21 @@ export const mindmapMoveNodes = defineCommand({
   reads: (input) => input.moves.map((move) => ({ entity: "mindNode" as const, id: move.id })),
   plan(input, ctx): CommandPlan {
     // 同一个 id 出现多次时以最后一条为准：框选时父子都被选中，子树并集里会重复
-    const byId = new Map<string, { id: string; x: number; y: number; pinned: boolean }>();
+    const byId = new Map<
+      string,
+      {
+        id: string;
+        x: number;
+        y: number;
+        pinned: boolean;
+        locked?: boolean;
+        offsetX?: number;
+        offsetY?: number;
+        side?: 1 | -1 | null;
+        parentId?: string | null;
+        sortIndex?: number;
+      }
+    >();
     for (const move of input.moves) byId.set(move.id, move);
 
     const ops: CommandPlan["ops"] = [];
@@ -43,12 +70,23 @@ export const mindmapMoveNodes = defineCommand({
       if (input.mapId !== undefined && row.mapId !== input.mapId) {
         throw CommandError.validation("节点不属于这张导图", "moves");
       }
+      const data: Record<string, unknown> = {
+        // 坐标取整：画布坐标是像素，浮点噪声会让「吸附到 24」的断言看起来随机失败
+        x: Math.round(move.x),
+        y: Math.round(move.y),
+        pinned: move.pinned,
+      };
+      if (move.locked !== undefined) data.locked = move.locked;
+      if (move.offsetX !== undefined) data.offsetX = move.offsetX;
+      if (move.offsetY !== undefined) data.offsetY = move.offsetY;
+      if (move.side !== undefined) data.side = move.side;
+      if (move.parentId !== undefined) data.parentId = move.parentId;
+      if (move.sortIndex !== undefined) data.sortIndex = move.sortIndex;
       ops.push({
         kind: "patch",
         entity: "mindNode",
         id: move.id,
-        // 坐标取整：画布坐标是像素，浮点噪声会让「吸附到 24」的断言看起来随机失败
-        data: { x: Math.round(move.x), y: Math.round(move.y), pinned: move.pinned },
+        data,
       });
     }
     return { ops, effects: [] };

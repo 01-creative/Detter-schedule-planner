@@ -50,6 +50,22 @@ function renderTaskPanel(initial: Task) {
 }
 
 describe("TaskDetailPanel：日期 + 时刻输入", () => {
+  it("计划用时：按小时回显，失焦落库为分钟，清空回 null", async () => {
+    const user = userEvent.setup();
+    const { patches } = renderTaskPanel(makeTask({ estimateMin: 90 }));
+    const input = screen.getByLabelText("计划用时（小时）");
+    expect(input).toHaveValue(1.5);
+
+    await user.clear(input);
+    await user.type(input, "2");
+    fireEvent.blur(input);
+    expect(patches).toHaveBeenLastCalledWith(expect.anything(), { estimateMin: 120 });
+
+    await user.clear(input);
+    fireEvent.blur(input);
+    expect(patches).toHaveBeenLastCalledWith(expect.anything(), { estimateMin: null });
+  });
+
   it("开始时间：选日期补默认 09:00，再点选小时/分钟；清空回 null", async () => {
     const user = userEvent.setup();
     const { patches } = renderTaskPanel(makeTask({ startAt: null }));

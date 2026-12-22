@@ -1,29 +1,30 @@
 import { useEffect, useState } from "react";
 import type { MindNode } from "@detter/shared";
+import { executeCommand } from "@/commands/executor";
 import { db } from "@/db";
 import { saveEntity } from "@/db/repo";
 import { useSyncStatus } from "@/sync/useSyncStatus";
-import { planPinnedMigration } from "./drag-plan";
+import { layoutMindMap } from "./layout";
 
 /**
- * 一次性 pinned 迁移（本地库）。
+ * 一次性位置模型迁移（本地库）。
  *
- * 背景：升级前 `MindNode` 没有 `pinned` 字段，「有没有手动拖过」靠 x/y 是否非 0 推断。
- * 新语义用显式字段，所以旧行要补齐：**x/y 非 0 的视为 true**（用户原话）。
+ * 旧版把「拖动过」写成 pinned=true，导致手动移动过的节点永远不参与自动布局。
+ * 新模型里 pinned 只是迁移标记，locked 才是硬固定；旧 pinned 节点保留当前绝对位置，
+ * 换算成「自动布局基准 + offsetX/offsetY」软偏移，之后结构变化时能跟着自动重排。
  *
  * 为什么要跑在客户端而不是只靠服务端 0007：
  * 本地 Dexie 读出来的是原始行，zod 默认值只在写库时补；不迁移的话，旧行在
- * `isPinnedNode` 里会落到「兼容分支」，一旦某次写库把它补成 false，位置就丢了。
- * 迁移把这件事一次性做掉，之后读到的都是显式布尔值。
+ * 布局里会一直走「绝对坐标」分支，自动布局永远用不上。
  *
  * 标记放 settings 表（与 quadrant 的坐标迁移同一套做法）：
- *   key = mindmap.pinVersion, value = "pinned-v1"
- * 标记在全部节点写完之后才落库，所以中途失败下次会重跑；归一化本身是幂等的
- * （只把「坐标非 0 却标记未固定」的行改成固定，永远不会反向改）。
+ *   key = mindmap.pinVersion, value = "pinned-v2"
+ * 标记在全部节点写完之后才落库，所以中途失败下次会重跑；只处理
+ * `pinned=true 且 locked=false` 的旧节点，重复执行安全。
  */
 
 export const PINNED_VERSION_KEY = "mindmap.pinVersion";
-export const PINNED_VERSION = "pinned-v1";
+export const PINNED_VERSION = "pinned-v2";
 
 export interface PinnedMigrationDeps {
   readVersion: () => Promise<string | null>;
@@ -45,10 +46,56 @@ export async function runPinnedMigration(
   if (version === PINNED_VERSION) return { skipped: true, migrated: 0 };
 
   const nodes = await deps.loadAliveNodes();
-  const plan = planPinnedMigration(nodes);
-  for (const node of plan) await deps.writeNode(node);
+  const byMap = new Map<string, MindNode[]>();
+  for (const node of nodes) {
+    if (node.deletedAt) continue;
+    const list = byMap.get(node.mapId);
+    if (list) list.push(node);
+    else byMap.set(node.mapId, [node]);
+  }
+  let migrated = 0;
+  for (const group of byMap.values()) {
+    const byId = new Map(group.map((node) => [node.id, node]));
+    const baseCache = new Map<string, ReturnType<typeof layoutMindMap>>();
+    for (const node of group) {
+      const legacyPinned = node.pinned === undefined ? node.x !== 0 || node.y !== 0 : node.pinned;
+      if (!legacyPinned || node.locked) continue;
+      /*
+       * 基准必须按「当前折叠状态」算：可见节点直接保持当前画面位置；
+       * 被折叠祖先藏起来的节点则只展开自己的祖先，避免迁移后展开时位置漂移。
+       * 不能简单把所有节点都展开——旁边有折叠分支时，可见节点的基准也会变。
+       */
+      const expanded = new Set<string>();
+      let parentId = node.parentId;
+      while (parentId) {
+        const parent = byId.get(parentId);
+        if (!parent) break;
+        if (parent.collapsed) expanded.add(parent.id);
+        parentId = parent.parentId;
+      }
+      const baseNodes =
+        expanded.size === 0
+          ? group
+          : group.map((item) => (expanded.has(item.id) ? { ...item, collapsed: false } : item));
+      const cacheKey = [...expanded].sort().join("|");
+      let base = baseCache.get(cacheKey);
+      if (!base) {
+        base = layoutMindMap(baseNodes, { structuralOnly: true });
+        baseCache.set(cacheKey, base);
+      }
+      const baseNode = base.byId.get(node.id);
+      if (!baseNode) continue;
+      await deps.writeNode({
+        ...node,
+        pinned: false,
+        offsetX: node.x - baseNode.baseX,
+        offsetY: node.y - baseNode.baseY,
+      });
+      migrated += 1;
+    }
+  }
   await deps.writeVersion();
-  return { skipped: false, migrated: plan.length };
+  return { skipped: false, migrated };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -78,7 +125,20 @@ async function migratePinnedStore(): Promise<PinnedMigrationResult> {
       return rows.filter((row) => !row.deletedAt);
     },
     writeNode: async (node) => {
-      await saveEntity("mindNode", { ...node, pinned: true });
+      // 只写位置字段：避免把迁移期间别人改的文本/删除状态用旧快照覆盖掉
+      await executeCommand("mindmap.move-nodes", {
+        mapId: node.mapId,
+        moves: [
+          {
+            id: node.id,
+            x: node.x,
+            y: node.y,
+            pinned: false,
+            offsetX: node.offsetX,
+            offsetY: node.offsetY,
+          },
+        ],
+      });
     },
     writeVersion: writeStoredVersion,
   });

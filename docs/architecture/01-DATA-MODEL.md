@@ -171,22 +171,27 @@ task.color  →  goal.color  →  #94a3b8（默认灰）
 但它同样要能从右侧卡片上改颜色；如果颜色只存在于 Goal，
 「没有目标的点」就永远只能是灰的，也就退回了「没有交互价值」的老问题。
 
-### 3.7 导图节点位置 `pinned`（P1「拖动语义统一」）
+### 3.7 导图节点位置：软偏移 + 硬固定
 
-`MindNode.pinned: boolean`，默认 `false`。迁移：`apps/api/migrations/0007_mindnode_pinned.sql`
-（`mind_nodes.pinned INTEGER NOT NULL DEFAULT 0`，并把旧数据里 `x/y` 非 0 的 payload 回填成 `pinned: true`）。
+`MindNode` 的位置字段：
 
 ```
-pinned = false  位置交给自动布局（x/y 只是上次留下的值，不参与渲染）
-pinned = true   用 x/y 渲染，布局不再动它
+offsetX / offsetY   软偏移：相对自动布局基准（baseX/baseY）的位移；拖动只改它
+locked              硬固定：用 x/y 绝对坐标，自动布局不再移动；只有用户显式切换才置 true
+pinned              旧版「拖过 = 固定」标记，仅用于迁移旧数据
 ```
 
-为什么不再用「`x/y` 非 0 即手动固定」推断：固定在原点 `(0,0)` 的节点会被后者判成「没拖过」，
-一次布局重排就被拉走。显式字段把「固定在哪儿」和「有没有固定」彻底分开。
+布局规则：`locked` 或迁移前的 `pinned` 用 `x/y`；其余节点用「结构基准 + 软偏移」。
+新建节点默认 `locked=false`、`offsetX=offsetY=0`，父节点自动居中于兄弟分支；
+新建后由 `alignChildrenToParent` 把同一父节点下的兄弟分支对齐到父节点当前偏移。
+拖动跨过父节点中轴时翻转该节点（及未显式覆盖的后代）的 `side`。
 
-客户端另有一次本地归一化（`apps/web/src/features/mindmap/pinned-migration.ts`，
-settings 键 `mindmap.pinVersion`）：旧行没有该字段时按 `x/y` 非 0 补 `pinned: true`，
-只加不减、重复执行安全。
+迁移：`apps/api/migrations/0007_mindnode_pinned.sql` 保留旧的 `pinned` 列与回填；
+客户端 `pinned-migration.ts`（settings 键 `mindmap.pinVersion = "pinned-v2"`）把所有旧
+`pinned=true` 节点按当前绝对位置换算成 `offsetX/offsetY` 并清掉 `pinned`，
+之后它们重新参与自动布局。硬固定节点（`locked=true`）不受迁移影响。
+
+节点还带 `notes`（备注）和 `estimateMin`（计划用时，分钟，可选；与 Task 同单位）。
 
 ### 3.8 设置项
 
@@ -205,7 +210,7 @@ ai.chat.apiKey           服务端密钥（SECRET_SETTING_KEYS，GET 只回掩�
 ai.chat.baseUrl          可选自定义 Base URL（OpenAI 兼容）
 ai.chat.model            可选模型名（默认 deepseek-chat / gpt-4o-mini）
 mindmap.snapToGrid       boolean   导图「对齐格点」开关（默认 false，关掉不改任何位置）
-mindmap.pinVersion       "pinned-v1"  本地 pinned 迁移的一次性标记
+mindmap.pinVersion       "pinned-v2"  本地位置模型迁移的一次性标记
 ```
 
 课程相关（`packages/shared/src/courses.ts` 里的 `COURSE_SETTING_KEYS`）：

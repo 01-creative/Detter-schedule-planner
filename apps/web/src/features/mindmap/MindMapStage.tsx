@@ -4,6 +4,7 @@ import { useNavigate } from "react-router-dom";
 import { ChevronLeft, CornerDownRight, MousePointerClick, Undo2, X } from "lucide-react";
 import type { Goal, MindMap, MindNode, Task } from "@detter/shared";
 import { cn, useToast } from "@detter/ui";
+import { db } from "@/db";
 import { hasVisibleOverlay } from "@/lib/overlay";
 import {
   cameraCenter,
@@ -19,14 +20,7 @@ import {
   type Camera,
   type ViewportSize,
 } from "./camera";
-import {
-  cullLayout,
-  edgePath,
-  estimateNodeSize,
-  layoutMindMap,
-  type LayoutNode,
-  type MindLayout,
-} from "./layout";
+import { cullLayout, edgePath, layoutMindMap, type LayoutNode } from "./layout";
 import {
   findNodeAt,
   midpoint,
@@ -57,13 +51,14 @@ import {
   type SelectionRect,
 } from "./drag-plan";
 import {
+  alignChildrenToParent,
   createNode,
   DEFAULT_ROOT_TEXT,
+  deleteNodes,
   deleteSubtree,
   NEW_NODE_TEXT,
   patchNode,
   renameNode,
-  reparentNode,
   setLinkedTaskDone,
   setNodeCollapsed,
   setNodeColor,
@@ -72,6 +67,7 @@ import {
   restoreNodes,
   resolveGoalId,
   saveViewport,
+  type NodeMove,
 } from "./mindmap-actions";
 import { canReparent, nextSortIndex, subtreeIds } from "./tree";
 import { horizontalTargetId } from "./navigation";
@@ -80,8 +76,35 @@ import { CanvasControls } from "./CanvasControls";
 import { MindEdges } from "./MindEdges";
 import { MindNodeCard, type EditIntent } from "./MindNodeCard";
 import { MindToolbar } from "./MindToolbar";
+import { NodeDetailsDialog } from "./NodeDetailsDialog";
 import { NodeToolbar, TOOLBAR_HEIGHT, TOOLBAR_WIDTH } from "./NodeToolbar";
 import { useSnapToGrid } from "./useMindmapSettings";
+
+/** 导图节点数据指纹：重做前确认撤销后没有新的编辑/新建节点。 */
+async function mindmapNodesSignature(mapId: string): Promise<string> {
+  const rows = await db.mindNodes.where("mapId").equals(mapId).toArray();
+  return rows
+    .filter((node) => !node.deletedAt)
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map((node) =>
+      JSON.stringify([
+        node.id,
+        node.updatedAt,
+        node.parentId,
+        node.text,
+        node.x,
+        node.y,
+        node.pinned,
+        node.locked,
+        node.offsetX,
+        node.offsetY,
+        node.side,
+        node.notes,
+        node.estimateMin,
+      ]),
+    )
+    .join("|");
+}
 
 /**
  * 画布层。
@@ -90,7 +113,7 @@ import { useSnapToGrid } from "./useMindmapSettings";
  *
  * | 操作 | 语义 |
  * | ---- | ---- |
- * | 左键拖节点 | 只动这个节点；它的子节点原地不动（松手时和直接子节点一起固定住现状） |
+ * | 左键拖节点 | 只动这个节点；子节点原地不动；只写软偏移，不固定 |
  * | Shift + 拖节点 | 整棵子树一起平移，相对位置不变（与「以前拖没拖过」无关） |
  * | 左键拖背景 | 框选；Shift 加选；点空白取消选择 |
  * | 拖已多选的任一节点 | 整组（各选中节点的子树并集）一起平移 |
@@ -182,6 +205,8 @@ interface UndoState {
 
 interface TidyUndoState {
   snapshots: PlannedMove[];
+  /** 整理后的落点：撤销后按 Ctrl+Y 重做时重新应用 */
+  moves: PlannedMove[];
   expiresAt: number;
 }
 
@@ -190,7 +215,6 @@ const CULL_MARGIN = 400;
 const VIEWPORT_PADDING = 72;
 /** 「撤销整理」的存在时长：与 quadrant/UndoBar 的 5 秒一致 */
 const TIDY_UNDO_MS = 5_000;
-const NEW_NODE_SIZE = estimateNodeSize(NEW_NODE_TEXT);
 
 function hasSavedViewport(map: MindMap): boolean {
   return map.viewportX !== 0 || map.viewportY !== 0 || map.viewportZoom !== 1;
@@ -232,6 +256,8 @@ export function MindMapStage({
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const tidyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const redoRunRef = useRef<(() => Promise<void>) | null>(null);
+  const redoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   /** 右键拖动结束后要吃掉紧随其后的 contextmenu（拖动平移不该弹菜单） */
   const suppressMenuRef = useRef(false);
 
@@ -246,6 +272,7 @@ export function MindMapStage({
   const [undo, setUndo] = useState<UndoState | null>(null);
   const [tidyUndo, setTidyUndo] = useState<TidyUndoState | null>(null);
   const [converting, setConverting] = useState(false);
+  const [detailsNodeId, setDetailsNodeId] = useState<string | null>(null);
   const [snapToGrid, setSnapToGrid] = useSnapToGrid();
 
   const selectedIdsRef = useRef<string[]>(selectedIds);
@@ -379,6 +406,7 @@ export function MindMapStage({
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
       if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
       if (tidyTimerRef.current) clearTimeout(tidyTimerRef.current);
+      if (redoTimerRef.current) clearTimeout(redoTimerRef.current);
     };
   }, []);
 
@@ -491,23 +519,6 @@ export function MindMapStage({
     [layout],
   );
 
-  /**
-   * 用一份「刚算出来的布局」直接重画与拖动节点相连的边。
-   *
-   * 为什么需要：松手后位置要经过命令 → Dexie → live query → 重新布局 → 重渲染，
-   * 这一圈是异步的；在这中间连线还停在上一次渲染的路径上，看起来就是「线飞了」。
-   * 落点已经由本地 layoutMindMap 算过一遍，直接拿它画，视觉上就没有空窗期。
-   */
-  const paintEdgesFromLayout = useCallback((drag: DragSession, nextLayout: MindLayout) => {
-    for (const edge of drag.edges) {
-      if (!edge.el) continue;
-      const from = nextLayout.byId.get(edge.fromId);
-      const to = nextLayout.byId.get(edge.toId);
-      if (!from || !to) continue;
-      edge.el.setAttribute("d", edgePath(from, to));
-    }
-  }, []);
-
   const finishDrag = useCallback(
     (event: PointerEvent) => {
       const drag = dragRef.current;
@@ -541,28 +552,44 @@ export function MindMapStage({
         if (check.ok) {
           const target = layout.tree.byId.get(targetId);
           const sortIndex = nextSortIndex(layout.tree, targetId);
-          // 目标如果收起了，先展开，否则「挂上去了但看不见」
-          if (target?.collapsed) void patchNode(target, { collapsed: false });
-          void reparentNode(node, targetId, sortIndex).then(() => {
-            toast({
-              title: "已挂到新节点下",
-              description: target?.text ? `父节点：${target.text}` : undefined,
-              tone: "success",
+          const targetNode = layout.byId.get(targetId);
+          const finalX = Math.round(node.x + drag.delta.x);
+          const finalY = Math.round(node.y + drag.delta.y);
+          const targetCenterX = targetNode
+            ? targetNode.x + targetNode.width / 2
+            : finalX + (layout.byId.get(drag.id)?.width ?? 0) / 2;
+          const side: 1 | -1 =
+            finalX + (layout.byId.get(drag.id)?.width ?? 0) / 2 < targetCenterX ? -1 : 1;
+
+          // 整棵子树跟着被拖的节点走，避免重挂后子节点留在原地/乱飞
+          const moves: NodeMove[] = [];
+          const delta = { x: finalX - node.x, y: finalY - node.y };
+          for (const id of subtreeIds(layout.tree, drag.id)) {
+            const current = layout.byId.get(id);
+            if (!current) continue;
+            moves.push({
+              id,
+              x: Math.round(current.x + delta.x),
+              y: Math.round(current.y + delta.y),
+              pinned: current.locked,
+              ...(id === drag.id ? { parentId: targetId, sortIndex, side } : {}),
             });
-          });
-          // 乐观地把节点摆到新布局的位置，避免松手瞬间闪回旧位置
-          const optimistic = layoutMindMap(
-            nodes.map((item) => {
-              if (item.id === drag.id) {
-                return { ...item, parentId: targetId, x: 0, y: 0, pinned: false };
-              }
-              if (item.id === targetId) return { ...item, collapsed: false };
-              return item;
-            }),
-          );
-          const placed = optimistic.byId.get(drag.id);
-          if (placed) placeCard(drag.id, placed);
-          paintEdgesFromLayout(drag, optimistic);
+          }
+
+          // 目标如果收起了，先展开，否则「挂上去了但看不见」
+          const expand = target?.collapsed
+            ? patchNode(target, { collapsed: false })
+            : Promise.resolve();
+          void expand
+            .then(() => moveNodes(mapRef.current.id, moves))
+            .then(() => {
+              toast({
+                title: "已挂到新节点下",
+                description: target?.text ? `父节点：${target.text}` : undefined,
+                tone: "success",
+              });
+            })
+            .catch(() => toast({ title: "重挂失败，请重试", tone: "danger" }));
           return;
         }
         if (check.reason !== "same-parent") {
@@ -587,19 +614,27 @@ export function MindMapStage({
       if (moves.length === 0) return;
 
       const moveById = new Map(moves.map((move) => [move.id, move]));
-      const nextNodes = nodes.map((item) => {
-        const move = moveById.get(item.id);
-        return move ? { ...item, x: move.x, y: move.y, pinned: move.pinned } : item;
+      // 拖动跨过父节点的中轴 → 翻转这一支的左右侧，子节点自动跟着换边
+      const withSide = moves.map((move) => {
+        const current = layout.byId.get(move.id);
+        if (!current?.parentId || moveById.has(current.parentId)) return move;
+        const parent = layout.byId.get(current.parentId);
+        if (!parent) return move;
+        const parentMove = moveById.get(parent.id);
+        const parentCenterX = parentMove
+          ? parentMove.x + parent.width / 2
+          : parent.x + parent.width / 2;
+        const finalCenterX = move.x + current.width / 2;
+        if (Math.abs(finalCenterX - parentCenterX) < 1) return move;
+        const desired: 1 | -1 = finalCenterX < parentCenterX ? -1 : 1;
+        if (desired === current.side) return move;
+        return { ...move, side: desired };
       });
-      void moveNodes(mapRef.current.id, moves);
-      const optimistic = layoutMindMap(nextNodes);
-      for (const move of moves) {
-        const placed = optimistic.byId.get(move.id);
-        if (placed) placeCard(move.id, placed);
-      }
-      paintEdgesFromLayout(drag, optimistic);
+      void moveNodes(mapRef.current.id, withSide).catch(() =>
+        toast({ title: "保存位置失败，请重试", tone: "danger" }),
+      );
     },
-    [layout, nodes, paintEdgesFromLayout, placeCard, restoreCard, syncDragEdges, toast],
+    [layout, restoreCard, syncDragEdges, toast],
   );
 
   const beginNodeDrag = useCallback(
@@ -1033,12 +1068,29 @@ export function MindMapStage({
     }
   }, []);
 
+  const clearRedo = useCallback(() => {
+    if (redoTimerRef.current) {
+      clearTimeout(redoTimerRef.current);
+      redoTimerRef.current = null;
+    }
+    redoRunRef.current = null;
+  }, []);
+
+  const scheduleRedo = useCallback((run: () => Promise<void>) => {
+    if (redoTimerRef.current) clearTimeout(redoTimerRef.current);
+    redoRunRef.current = run;
+    redoTimerRef.current = setTimeout(() => {
+      redoTimerRef.current = null;
+      redoRunRef.current = null;
+    }, 6000);
+  }, []);
+
   /**
    * 一键整理：把每个节点吸附到离它最近的格点。
    *
    * 不重排、不重算布局（用户：「就近调整 …不要出现对齐后差别特别巨大的情况」），
-   * 位移上限是一个格点（24px）。整理结果必须固定（pinned=true），
-   * 否则布局层会忽略坐标，整理等于没做；撤销时把 pinned 一起写回去。
+   * 位移上限是一个格点（24px）。软节点只更新偏移，硬固定节点更新绝对坐标；
+   * 撤销时把 locked / 坐标一起写回去。
    */
   const tidyLayout = useCallback(() => {
     if (layout.nodes.length === 0) return;
@@ -1047,13 +1099,20 @@ export function MindMapStage({
       toast({ title: "已经很整齐了", tone: "neutral" });
       return;
     }
+    // 新操作覆盖旧撤销：避免 Ctrl+Z 去撤销更早的删除
+    setUndo(null);
+    if (undoTimerRef.current) {
+      clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = null;
+    }
+    clearRedo();
     const snapshots: PlannedMove[] = moves.map((move) => {
       const node = layout.byId.get(move.id)!;
-      return { id: move.id, x: Math.round(node.x), y: Math.round(node.y), pinned: node.pinned };
+      return { id: move.id, x: Math.round(node.x), y: Math.round(node.y), pinned: node.locked };
     });
     void moveNodes(mapRef.current.id, moves)
       .then(() => {
-        setTidyUndo({ snapshots, expiresAt: Date.now() + TIDY_UNDO_MS });
+        setTidyUndo({ snapshots, moves, expiresAt: Date.now() + TIDY_UNDO_MS });
         if (tidyTimerRef.current) clearTimeout(tidyTimerRef.current);
         tidyTimerRef.current = setTimeout(() => {
           tidyTimerRef.current = null;
@@ -1061,16 +1120,31 @@ export function MindMapStage({
         }, TIDY_UNDO_MS);
       })
       .catch(() => toast({ title: "整理失败，请重试", tone: "danger" }));
-  }, [layout, toast]);
+  }, [clearRedo, layout, toast]);
 
   const undoTidy = useCallback(() => {
     const current = tidyUndo;
     if (!current) return;
     clearTidyUndo();
     void moveNodes(mapRef.current.id, current.snapshots)
-      .then(() => toast({ title: "已撤销整理", tone: "neutral" }))
+      .then(async () => {
+        const baseline = await mindmapNodesSignature(mapRef.current.id).catch(() => null);
+        scheduleRedo(async () => {
+          if (baseline !== null) {
+            const now = await mindmapNodesSignature(mapRef.current.id).catch(() => null);
+            if (now !== baseline) {
+              toast({ title: "节点已经变化，无法重做", tone: "danger" });
+              return;
+            }
+          }
+          await moveNodes(mapRef.current.id, current.moves).then(() => {
+            toast({ title: "已重做整理", tone: "neutral" });
+          });
+        });
+        toast({ title: "已撤销整理", description: "按 Ctrl+Y 可重做", tone: "neutral" });
+      })
       .catch(() => toast({ title: "撤销失败，请重试", tone: "danger" }));
-  }, [clearTidyUndo, tidyUndo, toast]);
+  }, [clearTidyUndo, scheduleRedo, tidyUndo, toast]);
 
   /* ------------------------------------------------------------------ */
   /*                              节点动作                                */
@@ -1082,29 +1156,53 @@ export function MindMapStage({
     setEditingId(layoutNode.id);
   }, []);
 
+  const toggleLock = useCallback(
+    (layoutNode: LayoutNode) => {
+      const node = layoutNode.node;
+      if (node.locked) {
+        void patchNode(node, {
+          locked: false,
+          pinned: false,
+          offsetX: Math.round(layoutNode.x - layoutNode.baseX),
+          offsetY: Math.round(layoutNode.y - layoutNode.baseY),
+        }).then(() => toast({ title: "已取消固定，节点会重新跟随自动布局", tone: "neutral" }));
+      } else {
+        void patchNode(node, {
+          locked: true,
+          pinned: true,
+          x: Math.round(layoutNode.x),
+          y: Math.round(layoutNode.y),
+        }).then(() => toast({ title: "已固定位置（不参与自动布局）", tone: "neutral" }));
+      }
+    },
+    [toast],
+  );
+
   const addChildTo = useCallback(
     (parent: LayoutNode) => {
-      if (parent.node.collapsed) void patchNode(parent.node, { collapsed: false });
       const plan = planNewNodePlacement({
         mode: "child",
         layout,
         reference: parent,
-        width: NEW_NODE_SIZE.width,
-        height: NEW_NODE_SIZE.height,
       });
-      void createNode({
-        mapId: mapRef.current.id,
-        parentId: parent.id,
-        text: NEW_NODE_TEXT,
-        sortIndex: plan.sortIndex,
-        side: plan.side,
-        x: plan.x,
-        y: plan.y,
-        pinned: plan.pinned,
-      }).then((node) => {
-        setSelectedIds([node.id]);
-        setEditingId(node.id);
-      });
+      const expand = parent.node.collapsed
+        ? patchNode(parent.node, { collapsed: false })
+        : Promise.resolve();
+      void expand
+        .then(() =>
+          createNode({
+            mapId: mapRef.current.id,
+            parentId: parent.id,
+            text: NEW_NODE_TEXT,
+            sortIndex: plan.sortIndex,
+            side: plan.side,
+          }),
+        )
+        .then((node) => {
+          setSelectedIds([node.id]);
+          setEditingId(node.id);
+          void alignChildrenToParent(mapRef.current.id, parent.id);
+        });
     },
     [layout],
   );
@@ -1153,7 +1251,6 @@ export function MindMapStage({
         createChildOf(layoutNode.id);
         return;
       }
-      if (layoutNode.node.collapsed) void patchNode(layoutNode.node, { collapsed: false });
       // 插在选中的那个后面：用 0.5 的步长，避免为了插入而重写整排兄弟
       const parent = layout.byId.get(parentId) ?? null;
       const plan = planNewNodePlacement({
@@ -1161,22 +1258,25 @@ export function MindMapStage({
         layout,
         reference: layoutNode,
         parent,
-        width: NEW_NODE_SIZE.width,
-        height: NEW_NODE_SIZE.height,
       });
-      void createNode({
-        mapId: mapRef.current.id,
-        parentId,
-        text: NEW_NODE_TEXT,
-        sortIndex: plan.sortIndex,
-        side: plan.side,
-        x: plan.x,
-        y: plan.y,
-        pinned: plan.pinned,
-      }).then((node) => {
-        setSelectedIds([node.id]);
-        setEditingId(node.id);
-      });
+      const expand = layoutNode.node.collapsed
+        ? patchNode(layoutNode.node, { collapsed: false })
+        : Promise.resolve();
+      void expand
+        .then(() =>
+          createNode({
+            mapId: mapRef.current.id,
+            parentId,
+            text: NEW_NODE_TEXT,
+            sortIndex: plan.sortIndex,
+            side: plan.side,
+          }),
+        )
+        .then((node) => {
+          setSelectedIds([node.id]);
+          setEditingId(node.id);
+          void alignChildrenToParent(mapRef.current.id, parentId);
+        });
     },
     [createChildOf, layout],
   );
@@ -1184,6 +1284,8 @@ export function MindMapStage({
   const removeNode = useCallback(
     (layoutNode: LayoutNode) => {
       const affected = subtreeIds(layout.tree, layoutNode.id);
+      clearTidyUndo();
+      clearRedo();
       void deleteSubtree(layout.tree, layoutNode.id).then((snapshots) => {
         if (snapshots.length === 0) return;
         setSelectedIds((current) => current.filter((id) => !affected.includes(id)));
@@ -1199,7 +1301,7 @@ export function MindMapStage({
         undoTimerRef.current = setTimeout(() => setUndo(null), 6000);
       });
     },
-    [layout.tree],
+    [clearRedo, clearTidyUndo, layout.tree],
   );
 
   const undoDelete = useCallback(() => {
@@ -1207,12 +1309,40 @@ export function MindMapStage({
     const snapshots = undo.snapshots;
     setUndo(null);
     if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
-    void restoreNodes(snapshots).then(() => {
+    void restoreNodes(snapshots).then(async () => {
       const restored = snapshots.find((node) => node.parentId === null) ?? snapshots[0];
       if (restored) setSelectedIds([restored.id]);
-      toast({ title: "已撤销删除", tone: "neutral" });
+      const baseline = await mindmapNodesSignature(mapRef.current.id).catch(() => null);
+      scheduleRedo(async () => {
+        if (baseline !== null) {
+          const now = await mindmapNodesSignature(mapRef.current.id).catch(() => null);
+          if (now !== baseline) {
+            toast({ title: "节点已经变化，无法重做", tone: "danger" });
+            return;
+          }
+        }
+        await deleteNodes(snapshots.map((node) => node.id));
+        setSelectedIds([]);
+        toast({ title: "已重做删除", tone: "neutral" });
+      });
+      toast({ title: "已撤销删除", description: "按 Ctrl+Y 可重做", tone: "neutral" });
     });
-  }, [toast, undo]);
+  }, [scheduleRedo, toast, undo]);
+
+  const handleRedo = useCallback(async () => {
+    if (redoTimerRef.current) {
+      clearTimeout(redoTimerRef.current);
+      redoTimerRef.current = null;
+    }
+    const run = redoRunRef.current;
+    redoRunRef.current = null;
+    if (!run) return;
+    try {
+      await run();
+    } catch {
+      toast({ title: "重做失败，请重试", tone: "danger" });
+    }
+  }, [toast]);
 
   const toggleCollapse = useCallback((layoutNode: LayoutNode) => {
     void setNodeCollapsed(layoutNode.node, !layoutNode.node.collapsed);
@@ -1269,9 +1399,26 @@ export function MindMapStage({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.metaKey || event.ctrlKey || event.altKey) return;
       if (isTypingTarget(event.target)) return;
       if (hasVisibleOverlay()) return;
+      if (event.metaKey || event.ctrlKey) {
+        if (event.altKey) return;
+        const key = event.key.toLowerCase();
+        if (key === "z" && !event.shiftKey) {
+          if (!undo && !tidyUndo) return;
+          event.preventDefault();
+          if (undo) undoDelete();
+          else undoTidy();
+          return;
+        }
+        if (key === "y" || (key === "z" && event.shiftKey)) {
+          if (!redoRunRef.current) return;
+          event.preventDefault();
+          void handleRedo();
+        }
+        return;
+      }
+      if (event.altKey) return;
       if (event.key === " " && !isInteractiveTarget(event.target)) {
         event.preventDefault();
         setSpaceHeld(true);
@@ -1341,7 +1488,18 @@ export function MindMapStage({
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
     };
-  }, [createChildOf, createSiblingOf, layout, removeNode, selectedId]);
+  }, [
+    createChildOf,
+    createSiblingOf,
+    handleRedo,
+    layout,
+    removeNode,
+    selectedId,
+    tidyUndo,
+    undo,
+    undoDelete,
+    undoTidy,
+  ]);
 
   /* ------------------------------------------------------------------ */
   /*                                 渲染                                 */
@@ -1466,6 +1624,8 @@ export function MindMapStage({
           onEdit={() => setEditingId(selectedNode.id)}
           onAddChild={() => createChildOf(selectedNode.id)}
           onToggleCollapse={() => toggleCollapse(selectedNode)}
+          onToggleLock={() => toggleLock(selectedNode)}
+          onOpenDetails={() => setDetailsNodeId(selectedNode.id)}
           onConvertToTask={() => convertToTask(selectedNode)}
           onLinkGoal={(goalId) => {
             void patchNode(selectedNode.node, {
@@ -1501,6 +1661,11 @@ export function MindMapStage({
           </div>
         </div>
       )}
+
+      <NodeDetailsDialog
+        node={detailsNodeId ? (layout.tree.byId.get(detailsNodeId) ?? null) : null}
+        onClose={() => setDetailsNodeId(null)}
+      />
 
       <div className="pointer-events-none absolute bottom-3 left-3 hidden max-w-[60%] items-center gap-2 text-micro text-ink-300 md:flex">
         <MousePointerClick className="size-3" aria-hidden="true" />

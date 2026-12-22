@@ -33,6 +33,8 @@ export const NODE_LINE_HEIGHT = 20;
 export const NODE_MAX_LINES = 4;
 /** 引用实体（目标/任务/KR）的只读标题条高度 */
 export const NODE_CHIP_HEIGHT = 18;
+/** 备注 / 计划用时预览条高度 */
+export const NODE_META_HEIGHT = 20;
 
 const CJK_RE = /[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef\u3000-\u303f]/;
 
@@ -59,6 +61,11 @@ export interface LayoutNode {
   collapsed: boolean;
   /** 手动拖过：位置来自库里的 x/y，不参与自动布局 */
   pinned: boolean;
+  /** 硬固定：位置用 x/y 绝对坐标，不参与自动布局 */
+  locked: boolean;
+  /** 自动布局（未应用偏移/固定）时的结构坐标 */
+  baseX: number;
+  baseY: number;
   isRoot: boolean;
 }
 
@@ -118,7 +125,7 @@ export function leadingWidthForKind(kind: MindNodeKind): number {
  */
 export function estimateNodeSize(
   text: string,
-  options: { isRoot?: boolean; chip?: boolean; leading?: number } = {},
+  options: { isRoot?: boolean; chip?: boolean; leading?: number; meta?: boolean } = {},
 ): NodeSize {
   const content = text.trim().length > 0 ? text.trim() : "新节点";
   const paragraphs = content.split(/\r?\n/);
@@ -136,7 +143,11 @@ export function estimateNodeSize(
   }
   const lines = Math.max(1, Math.min(NODE_MAX_LINES, lineCount));
   const height =
-    lines * NODE_LINE_HEIGHT + NODE_PAD_Y * 2 + 2 + (options.chip ? NODE_CHIP_HEIGHT + 2 : 0);
+    lines * NODE_LINE_HEIGHT +
+    NODE_PAD_Y * 2 +
+    2 +
+    (options.chip ? NODE_CHIP_HEIGHT + 2 : 0) +
+    (options.meta ? NODE_META_HEIGHT : 0);
   return { width, height };
 }
 
@@ -225,7 +236,10 @@ export function layoutBounds(nodes: readonly LayoutNode[]): Bounds {
  * 结构段是递归的（先算子树、再定父节点的纵向中点），最大递归深度 = 树深；
  * 500 个节点的扁平结构（一两层）只有几毫秒，即便是一条 500 层的链也远低于栈上限。
  */
-export function layoutMindMap(input: readonly MindNode[]): MindLayout {
+export function layoutMindMap(
+  input: readonly MindNode[],
+  options: { structuralOnly?: boolean } = {},
+): MindLayout {
   const tree = buildMindTree(input);
   const byId = new Map<string, LayoutNode>();
   const nodes: LayoutNode[] = [];
@@ -248,6 +262,7 @@ export function layoutMindMap(input: readonly MindNode[]): MindLayout {
       isRoot,
       chip: nodeChipVisible(node.kind, node.refId),
       leading: leadingWidthForKind(node.kind),
+      meta: Boolean(node.notes || node.estimateMin),
     });
 
     let row: number;
@@ -281,6 +296,9 @@ export function layoutMindMap(input: readonly MindNode[]): MindLayout {
       hasChildren: allChildren.length > 0,
       collapsed: Boolean(node.collapsed),
       pinned: isPinnedNode(node),
+      locked: Boolean(node.locked),
+      baseX: x,
+      baseY: y,
       isRoot,
     };
     byId.set(id, layoutNode);
@@ -300,15 +318,29 @@ export function layoutMindMap(input: readonly MindNode[]): MindLayout {
   nodes.length = 0;
   nodes.push(...ordered);
 
-  /* 手动位置：每个节点各管各的 —— pinned 用库里的 x/y，其余用结构位置。
-     刻意不再「子节点继承父节点位移」：那正是「拖过的子节点不跟着走、没拖过的跟着走」
-     这种同一张图两种行为的来源。拖动语义（只动自己 / 整棵子树）现在由画布层显式决定，
-     布局只回答「这一层的节点坐标到底信谁」。 */
-  for (const id of tree.order) {
-    const layoutNode = byId.get(id);
-    if (!layoutNode || !layoutNode.pinned) continue;
-    layoutNode.x = layoutNode.node.x;
-    layoutNode.y = layoutNode.node.y;
+  /*
+   * 手动位置：
+   * - locked：硬固定，用库里的 x/y 绝对坐标；
+   * - pinned && !locked：旧版「拖过 = 固定」的历史行，迁移前先按绝对坐标渲染；
+   * - 其余：自动布局结构坐标 + offsetX/offsetY 软偏移。
+   * 结构坐标始终保留在 baseX/baseY，供软偏移换算与迁移使用。
+   */
+  if (!options.structuralOnly) {
+    for (const id of tree.order) {
+      const layoutNode = byId.get(id);
+      if (!layoutNode) continue;
+      const node = layoutNode.node;
+      // 迁移前本地行可能没有 pinned 字段；沿用旧的「x/y 非 0」推断，避免丢位置
+      const legacyPinned =
+        node.pinned === undefined ? node.x !== 0 || node.y !== 0 : node.pinned && !node.locked;
+      if (node.locked || legacyPinned) {
+        layoutNode.x = node.x;
+        layoutNode.y = node.y;
+      } else {
+        layoutNode.x = layoutNode.baseX + (node.offsetX ?? 0);
+        layoutNode.y = layoutNode.baseY + (node.offsetY ?? 0);
+      }
+    }
   }
 
   const edges: LayoutEdge[] = [];

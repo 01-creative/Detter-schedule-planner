@@ -14,8 +14,8 @@ import { ApiError, NetworkFailure, api } from "@/lib/api";
  * 厂商密钥、系统提示词、工具定义全部留在服务端，这里只发「预设 id + 对话消息」。
  */
 
-/** 服务端单次厂商调用 60s、最多 5 轮；前端给足 4 分钟，避免误伤慢模型/多工具轮次。 */
-export const AI_CHAT_TIMEOUT_MS = 240_000;
+/** 服务端单次厂商调用 60s、最多 12 轮；前端按最坏 12×60s 再加工具时间给足 15 分钟。 */
+export const AI_CHAT_TIMEOUT_MS = 900_000;
 
 export interface AiChatClientMessage {
   role: "user" | "assistant";

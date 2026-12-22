@@ -20,13 +20,19 @@ import { useMindGoals, useMindMaps, useMindNodes, useMindTasks } from "./queries
  */
 export function MindMapShell() {
   const { toast } = useToast();
-  // 一次性 pinned 迁移（旧数据的「x/y 非 0 = 手动固定」→ 显式 pinned 字段）
-  usePinnedMigration();
+  // 一次性位置模型迁移：迁移完成前不渲染画布，避免用户编辑与旧快照写入交错
+  const { ready: pinnedReady } = usePinnedMigration();
   const { data: maps, loading: mapsLoading } = useMindMaps();
   const goals = useMindGoals();
   const tasks = useMindTasks();
 
-  const [selectedMapId, setSelectedMapId] = useState<string | null>(null);
+  const [selectedMapId, setSelectedMapId] = useState<string | null>(() => {
+    try {
+      return window.localStorage.getItem("detter.mindmap.selectedMapId");
+    } catch {
+      return null;
+    }
+  });
   const [createOpen, setCreateOpen] = useState(false);
   const [createMode, setCreateMode] = useState<CreateMode>("blank");
   const [initialGoalId, setInitialGoalId] = useState<string | null>(null);
@@ -40,6 +46,22 @@ export function MindMapShell() {
     [maps, selectedMapId],
   );
   const { data: nodes, loading: nodesLoading } = useMindNodes(activeMap?.id ?? null);
+
+  /* 记住上次查看的导图：刷新 / 从别的页面切回来都回到同一张 */
+  useEffect(() => {
+    try {
+      if (selectedMapId) window.localStorage.setItem("detter.mindmap.selectedMapId", selectedMapId);
+    } catch {
+      // 本地存储不可用（隐私模式等）时忽略，仍可正常切换
+    }
+  }, [selectedMapId]);
+
+  useEffect(() => {
+    if (mapsLoading || maps.length === 0) return;
+    if (!selectedMapId || !maps.some((map) => map.id === selectedMapId)) {
+      setSelectedMapId(maps[0]!.id);
+    }
+  }, [maps, mapsLoading, selectedMapId]);
 
   const linkedTaskCount = nodes.filter((node) => node.kind === "task" && node.refId).length;
 
@@ -115,7 +137,7 @@ export function MindMapShell() {
     return items;
   }, [activeMap, maps, openCreate]);
 
-  if (mapsLoading) {
+  if (mapsLoading || !pinnedReady) {
     return (
       <div className="py-6">
         <LoadingState rows={2} />

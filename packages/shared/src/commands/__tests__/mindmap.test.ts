@@ -42,10 +42,7 @@ function nodeRow(overrides: Record<string, unknown> = {}) {
 describe("mindmap.move-nodes", () => {
   it("批量写坐标：每个节点一条 patch，坐标取整、pinned 默认 true", () => {
     const snapshot = snapshotFrom({
-      mindNode: [
-        nodeRow({ id: "a" }),
-        nodeRow({ id: "b", x: 10, y: 20, pinned: false }),
-      ],
+      mindNode: [nodeRow({ id: "a" }), nodeRow({ id: "b", x: 10, y: 20, pinned: false })],
     });
     const plan = mindmapMoveNodes.run(
       {
@@ -75,6 +72,37 @@ describe("mindmap.move-nodes", () => {
       makeCtx(snapshot),
     );
     expect(plan.ops[0]!.data).toMatchObject({ x: 0, y: 0, pinned: false });
+  });
+
+  it("软偏移 / 硬固定 / 侧向字段随命令一起落库", () => {
+    const snapshot = snapshotFrom({ mindNode: [nodeRow({ id: "a" })] });
+    const plan = mindmapMoveNodes.run(
+      {
+        mapId: "map-1",
+        moves: [
+          {
+            id: "a",
+            x: 48,
+            y: 72,
+            pinned: false,
+            locked: false,
+            offsetX: 12,
+            offsetY: -8,
+            side: -1,
+          },
+        ],
+      },
+      makeCtx(snapshot),
+    );
+    expect(plan.ops[0]!.data).toMatchObject({
+      x: 48,
+      y: 72,
+      pinned: false,
+      locked: false,
+      offsetX: 12,
+      offsetY: -8,
+      side: -1,
+    });
   });
 
   it("同一个 id 出现多次：以最后一条为准（多选时父子子树会重叠）", () => {

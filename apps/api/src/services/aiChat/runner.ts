@@ -23,12 +23,12 @@ import {
  *
  * 关键约束：
  * - 模型能做的全部「平台内部操作」都走 `callMcpTool`（复用命令层与审计），这里不写第二套业务逻辑；
- * - 最多循环 5 轮工具调用，避免模型来回拉扯无限消耗；
+ * - 最多循环 12 轮工具调用，避免模型来回拉扯无限消耗；复杂任务比原来的 5 轮更从容；
  * - 工具失败不中断整轮对话：把错误作为 tool 消息喂回模型，让它自己修正或向用户说明；
  * - 只读预设（今日安排）同时收窄工具清单与 scope，模型不听话也写不了库。
  */
 
-export const MAX_TOOL_ROUNDS = 5;
+export const MAX_TOOL_ROUNDS = 12;
 /** 单条工具结果回填给模型的最大字符数；超长时改为截断预览，避免上下文被一次性列表撑爆。 */
 export const MAX_TOOL_RESULT_CHARS = 8_000;
 
@@ -95,7 +95,9 @@ function taskLabel(value: unknown): string | null {
   const task = recordOf(value);
   if (!task || typeof task.title !== "string" || task.title.trim().length === 0) return null;
   const seq = Number(task.seq ?? 0);
-  return seq > 0 ? `T-${seq} ${task.title}` : task.title;
+  const label = seq > 0 ? `T-${seq} ${task.title}` : task.title;
+  // event 不显示在四象限，摘要里明确标出来，避免用户以为任务没创建成功
+  return task.kind === "event" ? `${label}（日程）` : label;
 }
 
 function countItems(record: Record<string, unknown>, key = "items"): number {
@@ -291,7 +293,7 @@ function toolLimitMessage(toolCalls: readonly AiChatToolCall[], maxRounds: numbe
 }
 
 /**
- * 跑完一轮对话（含最多 5 轮工具循环）。
+ * 跑完一轮对话（含最多 12 轮工具循环）。
  *
  * `request.preset` 未知时回退到默认预设；`request.hint` 追加在预设指令之后。
  */

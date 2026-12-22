@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { MindNodeSchema } from "@detter/shared";
 import type { MindNode } from "@detter/shared";
 import {
+  NODE_META_HEIGHT,
   NODE_PAD_X,
   X_GAP,
   Y_GAP,
@@ -189,6 +190,57 @@ describe("手动位置（pinned）", () => {
     delete legacy.pinned;
     const layout = layoutMindMap([nodes[0]!, legacy as unknown as MindNode, nodes[2]!, nodes[3]!]);
     expect(layout.byId.get("r1")).toMatchObject({ pinned: true, x: 500, y: 100 });
+  });
+
+  it("软偏移：位置 = 自动布局基准 + offset，结构变化时基准重算、偏移保留", () => {
+    const base = layoutMindMap(buildSample());
+    const nodes = buildSample();
+    nodes[1] = makeNode({
+      id: "r1",
+      text: "子一",
+      parentId: "root",
+      sortIndex: 0,
+      offsetX: 40,
+      offsetY: -12,
+    });
+    const layout = layoutMindMap(nodes);
+    expect(layout.byId.get("r1")).toMatchObject({
+      x: base.byId.get("r1")!.x + 40,
+      y: base.byId.get("r1")!.y - 12,
+      baseX: base.byId.get("r1")!.x,
+      baseY: base.byId.get("r1")!.y,
+      pinned: false,
+      locked: false,
+    });
+    // 结构坐标不应用偏移，供软偏移换算使用
+    const structural = layoutMindMap(nodes, { structuralOnly: true });
+    expect(structural.byId.get("r1")).toMatchObject({
+      x: base.byId.get("r1")!.x,
+      y: base.byId.get("r1")!.y,
+    });
+  });
+
+  it("locked=true 是硬固定：忽略 offset，直接用 x/y", () => {
+    const nodes = buildSample();
+    nodes[1] = makeNode({
+      id: "r1",
+      text: "子一",
+      parentId: "root",
+      sortIndex: 0,
+      x: 500,
+      y: 100,
+      offsetX: 40,
+      offsetY: 24,
+      locked: true,
+    });
+    const layout = layoutMindMap(nodes);
+    expect(layout.byId.get("r1")).toMatchObject({ x: 500, y: 100, locked: true });
+  });
+
+  it("带备注 / 计划用时的节点多出预览条高度", () => {
+    const plain = estimateNodeSize("节点");
+    const withMeta = estimateNodeSize("节点", { meta: true });
+    expect(withMeta.height).toBe(plain.height + NODE_META_HEIGHT);
   });
 });
 

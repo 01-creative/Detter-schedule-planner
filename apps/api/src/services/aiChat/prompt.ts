@@ -300,6 +300,7 @@ export function buildSystemPrompt(input: BuildSystemPromptInput): string {
 - 四象限：Q1=重要且紧急，Q2=重要不紧急，Q3=紧急不重要，Q4=不重要不紧急。
 - 任务编号形如 T-12，可以直接作为 id 传给 get_task / update_task / complete_task / delete_task 等工具；工具返回的 seq 为 0 表示编号尚未分配，此时不要编造 T-N。
 - 引用任务时必须带 T-N 编号与标题（例：T-12 交高数作业），不要只说「那条作业」。
+- 用户说「任务 / 待办」时，create_task 的 kind 用 task；只有明确是固定时间段的活动（上课、会议、出行、提交窗口）才用 event。event 显示在日历、不在四象限，汇报时注明「日程」。
 - 普通标签传纯标签名（如「作业」「数学」），不要带前导 #；任务绑定课程使用标签 \`course:<courseId>\`，课程 id 通过 list_courses 查询，不要臆造。`,
 
     `## 工具使用规则

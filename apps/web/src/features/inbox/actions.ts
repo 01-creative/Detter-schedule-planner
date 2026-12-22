@@ -63,6 +63,17 @@ export async function revertTask(taskId: string): Promise<void> {
   await deleteEntity("task", taskId);
 }
 
+/** 重做「转任务」：恢复被撤销软删的任务，并把收件箱条目重新标记为已分诊。 */
+export async function restoreTriage(item: InboxItem, task: Task): Promise<void> {
+  await saveEntity("task", { ...task, deletedAt: null });
+  await saveEntity("inbox", {
+    ...item,
+    status: "triaged",
+    taskId: task.id,
+    deletedAt: null,
+  });
+}
+
 /**
  * 内联编辑原文：保存时重新解析，chips 立刻更新。
  *

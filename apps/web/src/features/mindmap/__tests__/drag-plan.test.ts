@@ -12,7 +12,6 @@ import {
   nodesInRect,
   normalizeRect,
   planDragMoves,
-  planPinnedMigration,
   planTidyMoves,
   snapDragDelta,
   snapToGrid,
@@ -108,24 +107,28 @@ describe("拖动：默认只动自己", () => {
     expect(byId.get("a")).toMatchObject({
       x: Math.round(before.get("a")!.x + 40),
       y: Math.round(before.get("a")!.y + 24),
-      pinned: true,
+      pinned: false,
     });
-    // 直接子节点：坐标不变，但一起被固定住（冻结现状，后续布局不会再拉走）
-    expect(byId.get("a1")).toMatchObject({ x: Math.round(before.get("a1")!.x), y: Math.round(before.get("a1")!.y), pinned: true });
-    expect(byId.get("a2")).toMatchObject({ x: Math.round(before.get("a2")!.x), y: Math.round(before.get("a2")!.y), pinned: true });
-    // 孙节点以下 / 兄弟节点根本不在写入计划里
+    // 默认拖动只动自己：直接子节点、兄弟节点都不在写入计划里
+    expect(byId.has("a1")).toBe(false);
+    expect(byId.has("a2")).toBe(false);
     expect(byId.has("b")).toBe(false);
     expect(byId.has("root")).toBe(false);
   });
 
-  it("与「子节点以前被单独拖过」无关：已固定的子节点同样原地不动", () => {
-    const nodes = buildSample([{ id: "a1", x: 500, y: 300, pinned: true }]);
+  it("子节点无论是否硬固定都不在默认拖动的写入计划里", () => {
+    const nodes = buildSample([{ id: "a1", x: 500, y: 300, pinned: true, locked: true }]);
     const { tree, layout } = context(nodes);
-    expect(layout.byId.get("a1")).toMatchObject({ x: 500, y: 300, pinned: true });
+    expect(layout.byId.get("a1")).toMatchObject({ x: 500, y: 300, locked: true });
 
-    const moves = planDragMoves({ tree, layout, anchorId: "a", delta: { x: 60, y: 12 }, mode: "self" });
-    const a1 = moves.find((move) => move.id === "a1")!;
-    expect(a1).toMatchObject({ x: 500, y: 300, pinned: true });
+    const moves = planDragMoves({
+      tree,
+      layout,
+      anchorId: "a",
+      delta: { x: 60, y: 12 },
+      mode: "self",
+    });
+    expect(moves.find((move) => move.id === "a1")).toBeUndefined();
   });
 
   it("开启吸附时落点落在 24 的倍数上", () => {
@@ -148,7 +151,13 @@ describe("拖动：默认只动自己", () => {
     const nodes = buildSample();
     const { tree, layout } = context(nodes);
     const before = positions(layout);
-    const moves = planDragMoves({ tree, layout, anchorId: "a", delta: { x: 7, y: 5 }, mode: "self" });
+    const moves = planDragMoves({
+      tree,
+      layout,
+      anchorId: "a",
+      delta: { x: 7, y: 5 },
+      mode: "self",
+    });
     const a = moves.find((move) => move.id === "a")!;
     expect(a.x).toBe(Math.round(before.get("a")!.x + 7));
     expect(a.y).toBe(Math.round(before.get("a")!.y + 5));
@@ -170,19 +179,29 @@ describe("拖动：Shift 动整棵子树", () => {
       expect(byId.get(id)).toMatchObject({
         x: Math.round(start.x + delta.x),
         y: Math.round(start.y + delta.y),
-        pinned: true,
+        pinned: false,
       });
     }
     // 相对位置严格保持
-    expect(byId.get("a1")!.x - byId.get("a")!.x).toBe(Math.round(before.get("a1")!.x - before.get("a")!.x));
-    expect(byId.get("a2")!.y - byId.get("a1")!.y).toBe(Math.round(before.get("a2")!.y - before.get("a1")!.y));
+    expect(byId.get("a1")!.x - byId.get("a")!.x).toBe(
+      Math.round(before.get("a1")!.x - before.get("a")!.x),
+    );
+    expect(byId.get("a2")!.y - byId.get("a1")!.y).toBe(
+      Math.round(before.get("a2")!.y - before.get("a1")!.y),
+    );
     expect(byId.has("b")).toBe(false);
   });
 
   it("子树里已单独固定过的节点也照样跟着走（语义与历史无关）", () => {
-    const nodes = buildSample([{ id: "a2", x: 800, y: 400, pinned: true }]);
+    const nodes = buildSample([{ id: "a2", x: 800, y: 400, pinned: true, locked: true }]);
     const { tree, layout } = context(nodes);
-    const moves = planDragMoves({ tree, layout, anchorId: "a", delta: { x: 24, y: 24 }, mode: "subtree" });
+    const moves = planDragMoves({
+      tree,
+      layout,
+      anchorId: "a",
+      delta: { x: 24, y: 24 },
+      mode: "subtree",
+    });
     const a2 = moves.find((move) => move.id === "a2")!;
     expect(a2).toMatchObject({ x: 824, y: 424, pinned: true });
   });
@@ -248,7 +267,11 @@ describe("框选与多选平移", () => {
   it("拖动过程中的临时位置与落库位移一致（松手不跳）", () => {
     const nodes = buildSample();
     const { tree, layout } = context(nodes);
-    const delta = snapDragDelta({ x: layout.byId.get("a")!.x, y: layout.byId.get("a")!.y }, { x: 37, y: 11 }, true);
+    const delta = snapDragDelta(
+      { x: layout.byId.get("a")!.x, y: layout.byId.get("a")!.y },
+      { x: 37, y: 11 },
+      true,
+    );
     const painted = translateNodes(layout, dragGroupIds(tree, "a", "subtree"), delta);
     const moves = planDragMoves({ tree, layout, anchorId: "a", delta, mode: "subtree" });
     for (const move of moves) {
@@ -260,10 +283,34 @@ describe("框选与多选平移", () => {
 describe("整理：就近吸附", () => {
   it("每个节点吸到最近的格点，位移不超过一个格子", () => {
     const nodes = [
-      makeNode({ id: "root", parentId: null, sortIndex: 0, text: "根" }),
-      makeNode({ id: "a", parentId: "root", sortIndex: 0, x: 301, y: 205, pinned: true }),
-      makeNode({ id: "a1", parentId: "a", sortIndex: 0, x: 523, y: 301, pinned: true }),
-      makeNode({ id: "b", parentId: "root", sortIndex: 1, x: -47, y: 61, pinned: true }),
+      makeNode({ id: "root", parentId: null, sortIndex: 0, text: "根", locked: true }),
+      makeNode({
+        id: "a",
+        parentId: "root",
+        sortIndex: 0,
+        x: 301,
+        y: 205,
+        pinned: true,
+        locked: true,
+      }),
+      makeNode({
+        id: "a1",
+        parentId: "a",
+        sortIndex: 0,
+        x: 523,
+        y: 301,
+        pinned: true,
+        locked: true,
+      }),
+      makeNode({
+        id: "b",
+        parentId: "root",
+        sortIndex: 1,
+        x: -47,
+        y: 61,
+        pinned: true,
+        locked: true,
+      }),
     ];
     const { layout } = context(nodes);
     const moves = planTidyMoves(layout);
@@ -310,29 +357,17 @@ describe("整理：就近吸附", () => {
   it("已经整齐且固定的节点不产生写入（整理可以重复点）", () => {
     const nodes = [
       makeNode({ id: "root", parentId: null, sortIndex: 0, x: 0, y: 0, pinned: true }),
-      makeNode({ id: "a", parentId: "root", sortIndex: 0, x: 216, y: 96, pinned: true }),
+      makeNode({
+        id: "a",
+        parentId: "root",
+        sortIndex: 0,
+        x: 216,
+        y: 96,
+        pinned: true,
+        locked: true,
+      }),
     ];
     const { layout } = context(nodes);
     expect(planTidyMoves(layout)).toEqual([]);
-  });
-});
-
-describe("pinned 迁移规划", () => {
-  it("旧数据里 x/y 非 0 的视为 true，0/0 保持未固定", () => {
-    const legacy = [
-      makeNode({ id: "moved", parentId: null, x: 120, y: -48 }),
-      makeNode({ id: "idle", parentId: null, x: 0, y: 0 }),
-      makeNode({ id: "origin-pinned", parentId: null, x: 0, y: 0, pinned: true }),
-    ];
-    // 模拟迁移前的行：字段不存在
-    const rows = legacy.map((node) => {
-      if (node.id === "origin-pinned") return node;
-      const copy: Record<string, unknown> = { ...node };
-      delete copy.pinned;
-      return copy as unknown as MindNode;
-    });
-    const planned = planPinnedMigration(rows);
-    expect(planned.map((node) => node.id)).toEqual(["moved"]);
-    expect(planned[0]!.pinned).toBe(true);
   });
 });

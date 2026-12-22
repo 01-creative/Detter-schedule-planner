@@ -62,7 +62,7 @@ export interface ChatCompletionOptions {
   timeoutMs?: number;
 }
 
-/** 单次厂商请求超时；5 轮工具循环的最坏耗时由前端请求超时兜底。 */
+/** 单次厂商请求超时；12 轮工具循环的最坏耗时由前端请求超时兜底。 */
 export const PROVIDER_TIMEOUT_MS = 60_000;
 
 /**

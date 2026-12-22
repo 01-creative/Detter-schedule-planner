@@ -114,6 +114,11 @@ function MindNodeCardInner({
       )
     : width;
   const accent = node.color ?? undefined;
+  const notePreview = (node.notes ?? "").replace(/\s+/g, " ").trim();
+  const estimateLabel =
+    node.estimateMin && node.estimateMin > 0
+      ? `计划 ${Number.isInteger(node.estimateMin / 60) ? node.estimateMin / 60 : Math.round((node.estimateMin / 60) * 100) / 100} 小时`
+      : null;
 
   const finish = (intent: EditIntent) => {
     if (intent === "cancel") {
@@ -249,6 +254,17 @@ function MindNodeCardInner({
           <span className="shrink-0 text-ink-300">{refLabel}</span>
           <span className="min-w-0 flex-1 truncate">{refTitle}</span>
         </button>
+      )}
+
+      {!editing && (notePreview || estimateLabel) && (
+        <div className="mt-1 flex h-4 items-center gap-1 text-micro leading-4 text-ink-500">
+          {notePreview && <span className="min-w-0 flex-1 truncate">{notePreview}</span>}
+          {estimateLabel && (
+            <span className="shrink-0 rounded bg-surface-sunken px-1 text-ink-500">
+              {estimateLabel}
+            </span>
+          )}
+        </div>
       )}
 
       {childCount > 0 && (

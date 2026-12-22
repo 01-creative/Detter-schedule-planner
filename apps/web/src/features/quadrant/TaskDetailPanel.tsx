@@ -48,6 +48,15 @@ export interface TaskDetailPanelProps {
 const FIELD =
   "h-9 w-full rounded-md border border-border-strong bg-surface-solid px-2.5 text-body text-ink-900 placeholder:text-ink-300 focus:border-accent focus-visible:outline-2 focus-visible:outline-accent/40";
 
+function parseEstimateHours(raw: string): number | null | "invalid" {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const value = Number(trimmed);
+  if (!Number.isFinite(value) || value < 0 || value > 1666) return "invalid";
+  const minutes = Math.round(value * 60);
+  return minutes === 0 ? null : minutes;
+}
+
 type TimeKey = "startAt" | "endAt" | "dueAt";
 
 export function TaskDetailPanel({
@@ -65,6 +74,7 @@ export function TaskDetailPanel({
 }: TaskDetailPanelProps) {
   const [title, setTitle] = useState("");
   const [notes, setNotes] = useState("");
+  const [estimateHours, setEstimateHours] = useState("");
   const [checkText, setCheckText] = useState("");
   /**
    * 时间字段的本地乐观值。
@@ -83,6 +93,11 @@ export function TaskDetailPanel({
     if (!task) return;
     setTitle(task.title);
     setNotes(task.notes);
+    setEstimateHours(
+      task.estimateMin && task.estimateMin > 0
+        ? String(Math.round((task.estimateMin / 60) * 100) / 100)
+        : "",
+    );
     setCheckText("");
     setTimeDraft({});
     setMotionOpen(false);
@@ -120,8 +135,12 @@ export function TaskDetailPanel({
     const nextTitle = title.trim();
     if (nextTitle && nextTitle !== current.title) next.title = nextTitle;
     if (notes !== current.notes) next.notes = notes;
+    const parsedEstimate = parseEstimateHours(estimateHours);
+    if (parsedEstimate !== "invalid" && parsedEstimate !== current.estimateMin) {
+      next.estimateMin = parsedEstimate;
+    }
     if (Object.keys(next).length > 0) onPatch(current, next);
-  }, [title, notes, onPatch]);
+  }, [title, notes, estimateHours, onPatch]);
 
   const handleOpenChange = (open: boolean) => {
     if (open) return;
@@ -232,6 +251,31 @@ export function TaskDetailPanel({
                 label="截止时间"
                 defaultTime="23:59"
                 onChange={(next) => patchTime("dueAt", fromDatetimeLocalValue(next))}
+              />
+            </Field>
+            <Field label="计划用时（小时，可选）">
+              <Input
+                type="number"
+                inputMode="decimal"
+                min={0}
+                max={1666}
+                step={0.25}
+                value={estimateHours}
+                aria-label="计划用时（小时）"
+                placeholder="例如 2 或 1.5"
+                onChange={(event) => setEstimateHours(event.target.value)}
+                onBlur={() => {
+                  const parsed = parseEstimateHours(estimateHours);
+                  if (parsed === "invalid") {
+                    setEstimateHours(
+                      task.estimateMin && task.estimateMin > 0
+                        ? String(Math.round((task.estimateMin / 60) * 100) / 100)
+                        : "",
+                    );
+                    return;
+                  }
+                  if (parsed !== task.estimateMin) patch({ estimateMin: parsed });
+                }}
               />
             </Field>
           </div>

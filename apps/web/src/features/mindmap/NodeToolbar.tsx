@@ -3,9 +3,12 @@ import {
   ChevronDown,
   ChevronUp,
   ListTodo,
+  Lock,
+  LockOpen,
   Palette,
   Pencil,
   Plus,
+  StickyNote,
   Target,
   Trash2,
 } from "lucide-react";
@@ -21,7 +24,7 @@ import type { LayoutNode } from "./layout";
  * ——那样文字会跟着缩放，看起来会糊。
  */
 
-export const TOOLBAR_WIDTH = 232;
+export const TOOLBAR_WIDTH = 292;
 export const TOOLBAR_HEIGHT = 40;
 
 /** 上色用的固定色板：取设计系统里的强调色，存的是真实 hex（同步到别的设备也能用）。 */
@@ -47,6 +50,8 @@ export interface NodeToolbarProps {
   onEdit: () => void;
   onAddChild: () => void;
   onToggleCollapse: () => void;
+  onToggleLock: () => void;
+  onOpenDetails: () => void;
   onConvertToTask: () => void;
   onLinkGoal: (goalId: string) => void;
   onColor: (color: string | null) => void;
@@ -62,7 +67,14 @@ interface IconButtonProps {
   tone?: "default" | "danger";
 }
 
-function IconButton({ label, onClick, children, active, disabled, tone = "default" }: IconButtonProps) {
+function IconButton({
+  label,
+  onClick,
+  children,
+  active,
+  disabled,
+  tone = "default",
+}: IconButtonProps) {
   return (
     <button
       type="button"
@@ -97,12 +109,16 @@ export function NodeToolbar({
   onEdit,
   onAddChild,
   onToggleCollapse,
+  onToggleLock,
+  onOpenDetails,
   onConvertToTask,
   onLinkGoal,
   onColor,
   onDelete,
 }: NodeToolbarProps) {
-  const goalTitle = linkedGoalId ? (goals.find((goal) => goal.id === linkedGoalId)?.title ?? null) : null;
+  const goalTitle = linkedGoalId
+    ? (goals.find((goal) => goal.id === linkedGoalId)?.title ?? null)
+    : null;
 
   return (
     <div
@@ -123,6 +139,24 @@ export function NodeToolbar({
       </IconButton>
       <IconButton label="新建子节点" onClick={onAddChild}>
         <Plus className="size-3.5" aria-hidden="true" />
+      </IconButton>
+      <IconButton
+        label={node.locked ? "取消固定位置" : "固定位置"}
+        onClick={onToggleLock}
+        active={node.locked}
+      >
+        {node.locked ? (
+          <Lock className="size-3.5" aria-hidden="true" />
+        ) : (
+          <LockOpen className="size-3.5" aria-hidden="true" />
+        )}
+      </IconButton>
+      <IconButton
+        label="节点备注与计划用时"
+        onClick={onOpenDetails}
+        active={Boolean(node.node.notes || node.node.estimateMin)}
+      >
+        <StickyNote className="size-3.5" aria-hidden="true" />
       </IconButton>
 
       <span className="mx-0.5 h-4 w-px shrink-0 bg-border" aria-hidden="true" />

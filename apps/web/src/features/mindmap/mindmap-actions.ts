@@ -11,7 +11,8 @@ import type {
 import { executeCommand } from "@/commands/executor";
 import { db } from "@/db";
 import { deleteEntity, getEntity, saveEntity } from "@/db/repo";
-import { subtreeIds, type MindTree } from "./tree";
+import { layoutMindMap } from "./layout";
+import { buildMindTree, subtreeIds, type MindTree } from "./tree";
 
 /**
  * 导图的写操作。
@@ -113,6 +114,12 @@ export interface CreateNodeOptions {
   x?: number;
   y?: number;
   pinned?: boolean;
+  /** 硬固定 / 软偏移 */
+  locked?: boolean;
+  offsetX?: number;
+  offsetY?: number;
+  notes?: string;
+  estimateMin?: number | null;
   kind?: MindNodeKind;
   refId?: string | null;
   color?: string | null;
@@ -134,12 +141,17 @@ export function buildNodeInput(
     x: options.x ?? 0,
     y: options.y ?? 0,
     pinned: options.pinned ?? false,
+    locked: options.locked ?? false,
+    offsetX: options.offsetX ?? 0,
+    offsetY: options.offsetY ?? 0,
     kind: options.kind ?? "idea",
     refId: options.refId ?? null,
     color: options.color ?? null,
     collapsed: false,
     sortIndex: options.sortIndex ?? 0,
     side: options.side ?? null,
+    notes: options.notes ?? "",
+    estimateMin: options.estimateMin ?? null,
     createdAt: now,
     updatedAt: now,
   };
@@ -168,23 +180,21 @@ export function setNodeColor(node: MindNode, color: string | null): Promise<Mind
   return patchNode(node, { color });
 }
 
-/** 单个节点拖到空白处：落点写进 x/y 并标记 fixed（批量场景走 moveNodes）。 */
-export function pinNode(node: MindNode, x: number, y: number): Promise<MindNode> {
-  return patchNode(node, { x: Math.round(x), y: Math.round(y), pinned: true });
+/** 旧版「拖动过」节点（含缺少 pinned 字段的原始行）；对齐时不能覆盖它的绝对位置。 */
+function isLegacyPinnedNode(node: Pick<MindNode, "pinned" | "locked" | "x" | "y">): boolean {
+  if (node.locked) return false;
+  if (node.pinned === true) return true;
+  return node.pinned === undefined && (node.x !== 0 || node.y !== 0);
 }
 
-/**
- * 拖到另一个节点上：改父级并清空坐标。
- *
- * 清空坐标是有意的：用户表达的是「这个节点该挂在这里」，而不是「把它摆在这儿」。
- * 若保留拖拽落点，节点会变成 pinned，之后新增兄弟节点时它不会跟着重排。
- */
-export function reparentNode(
-  node: MindNode,
-  parentId: string,
-  sortIndex: number,
-): Promise<MindNode> {
-  return patchNode(node, { parentId, sortIndex, x: 0, y: 0, pinned: false, side: null });
+/** 单个节点显式硬固定：落点写进 x/y 并 locked=true（批量场景走 moveNodes）。 */
+export function pinNode(node: MindNode, x: number, y: number): Promise<MindNode> {
+  return patchNode(node, {
+    x: Math.round(x),
+    y: Math.round(y),
+    pinned: true,
+    locked: true,
+  });
 }
 
 /** 批量移动的落点：拖动、整理、撤销整理都产出这个形状。 */
@@ -192,8 +202,14 @@ export interface NodeMove {
   id: string;
   x: number;
   y: number;
-  /** 写完是否固定；撤销整理时按快照回填 */
+  /** 旧快照字段（拖动/整理计划仍会产出）；硬固定以节点当前 locked 为准 */
   pinned: boolean;
+  locked?: boolean;
+  offsetX?: number;
+  offsetY?: number;
+  side?: 1 | -1 | null;
+  parentId?: string | null;
+  sortIndex?: number;
 }
 
 /**
@@ -203,16 +219,92 @@ export interface NodeMove {
  * 逐条写会产生几十个事务、几十条 outbox，中途失败就是半张图错位；
  * 一条命令 = 一个 plan = 一次事务，撤销也只需要把同一批 id 写回旧值。
  */
-export function moveNodes(mapId: string, moves: readonly NodeMove[]) {
-  return executeCommand("mindmap.move-nodes", {
-    mapId,
-    moves: moves.map((move) => ({
-      id: move.id,
-      x: move.x,
-      y: move.y,
-      pinned: move.pinned,
-    })),
+export async function moveNodes(mapId: string, moves: readonly NodeMove[]) {
+  if (moves.length === 0) return;
+  const rows = await db.mindNodes.where("mapId").equals(mapId).toArray();
+  const alive = rows.filter((row) => !row.deletedAt);
+  const byId = new Map(alive.map((node) => [node.id, node]));
+  const moveById = new Map(moves.map((move) => [move.id, move]));
+
+  // 先按「结构变更后」的树计算自动布局基准，再把落点换算成软偏移
+  const modified = alive.map((node) => {
+    const move = moveById.get(node.id);
+    if (!move) return node;
+    return {
+      ...node,
+      ...(move.side !== undefined ? { side: move.side } : {}),
+      ...(move.parentId !== undefined ? { parentId: move.parentId } : {}),
+      ...(move.sortIndex !== undefined ? { sortIndex: move.sortIndex } : {}),
+    };
   });
+  const base = layoutMindMap(modified, { structuralOnly: true });
+
+  const payload = moves.map((move) => {
+    const node = byId.get(move.id);
+    // 硬固定以「节点当前状态」为准：撤销整理时不能用旧快照把后来解锁的节点重新锁上
+    const hard = node?.locked === true;
+    const baseNode = base.byId.get(move.id);
+    const patch: Record<string, unknown> = {
+      id: move.id,
+      x: Math.round(move.x),
+      y: Math.round(move.y),
+      pinned: hard,
+      locked: hard,
+    };
+    if (!hard) {
+      patch.offsetX = baseNode ? Math.round(move.x - baseNode.baseX) : 0;
+      patch.offsetY = baseNode ? Math.round(move.y - baseNode.baseY) : 0;
+    }
+    if (move.side !== undefined) patch.side = move.side;
+    if (move.parentId !== undefined) patch.parentId = move.parentId;
+    if (move.sortIndex !== undefined) patch.sortIndex = move.sortIndex;
+    return patch;
+  });
+
+  return executeCommand("mindmap.move-nodes", { mapId, moves: payload });
+}
+
+/**
+ * 新建子/兄弟节点后，把同一父节点下的兄弟分支对齐到父节点当前的偏移。
+ *
+ * 自动布局的基准坐标里，父节点本来就居中于子节点；只要所有直接子节点使用同一个
+ * 偏移（父节点的偏移），实际画面里父节点也居中于子节点。这里只改 offset，
+ * 硬固定的节点保持不动。
+ */
+export async function alignChildrenToParent(mapId: string, parentId: string): Promise<void> {
+  const rows = await db.mindNodes.where("mapId").equals(mapId).toArray();
+  const alive = rows.filter((row) => !row.deletedAt);
+  const tree = buildMindTree(alive);
+  const layout = layoutMindMap(alive);
+  const parent = layout.byId.get(parentId);
+  if (!parent) return;
+  const parentDelta = { x: parent.x - parent.baseX, y: parent.y - parent.baseY };
+  const children = tree.childrenOf.get(parentId) ?? [];
+  const moves: Array<Record<string, unknown>> = [];
+  const seen = new Set<string>();
+  for (const childId of children) {
+    const child = tree.byId.get(childId);
+    if (!child || child.locked || isLegacyPinnedNode(child)) continue;
+    const dx = parentDelta.x - (child.offsetX ?? 0);
+    const dy = parentDelta.y - (child.offsetY ?? 0);
+    if (dx === 0 && dy === 0) continue;
+    for (const id of subtreeIds(tree, childId)) {
+      const node = tree.byId.get(id);
+      if (!node || node.locked || isLegacyPinnedNode(node) || seen.has(id)) continue;
+      seen.add(id);
+      moves.push({
+        id,
+        x: node.x,
+        y: node.y,
+        pinned: false,
+        locked: false,
+        offsetX: (node.offsetX ?? 0) + dx,
+        offsetY: (node.offsetY ?? 0) + dy,
+      });
+    }
+  }
+  if (moves.length === 0) return;
+  await executeCommand("mindmap.move-nodes", { mapId, moves });
 }
 
 /** 删除节点及其整棵子树，返回被删掉的快照（用于撤销）。 */
@@ -226,6 +318,11 @@ export async function deleteSubtree(tree: MindTree, nodeId: string): Promise<Min
     if (removed) snapshots.push(node);
   }
   return snapshots;
+}
+
+/** 按 id 重新删除（重做「删除节点」用，不依赖当前布局树）。 */
+export async function deleteNodes(ids: readonly string[]): Promise<void> {
+  for (const id of ids) await deleteEntity("mindNode", id);
 }
 
 /** 撤销删除：按原 id 写回，createdAt 由仓储沿用墓碑上的值，父子关系原样恢复。 */

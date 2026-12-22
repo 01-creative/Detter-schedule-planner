@@ -449,13 +449,15 @@ export const MindNodeSchema = z.object({
   x: z.number().default(0),
   y: z.number().default(0),
   /**
-   * 位置是否已固定（手动拖动 / 整理过）。
-   *
-   * 为什么要有独立字段而不是「x/y 非 0 即固定」：固定在原点 (0,0) 的节点
-   * 会被后者判成「没拖过」，一重排就被布局拉走。显式字段让「固定在哪儿」
-   * 与「有没有固定」彻底分开。
+   * 旧版「手动拖过 = 固定」标记，仅用于迁移旧数据。
+   * 新语义：拖动只写 offsetX/offsetY 软偏移；只有 locked=true 才是不参与自动布局的硬固定。
    */
   pinned: z.boolean().default(false),
+  /** 硬固定：位置用 x/y 绝对坐标，自动布局不再移动它；只有用户显式切换才置 true。 */
+  locked: z.boolean().default(false),
+  /** 软偏移：相对自动布局位置的位移；结构变化时自动布局会重新计算基准，偏移保留。 */
+  offsetX: z.number().default(0),
+  offsetY: z.number().default(0),
   kind: MindNodeKindSchema.default("idea"),
   /** kind=goal/task/kr 时指向的实体 */
   refId: z.string().nullable().default(null),
@@ -470,6 +472,10 @@ export const MindNodeSchema = z.object({
     .union([z.literal(-1), z.literal(1)])
     .nullable()
     .default(null),
+  /** 节点备注 */
+  notes: z.string().default(""),
+  /** 计划用时（分钟，可选）；与 Task.estimateMin 同单位 */
+  estimateMin: z.number().int().min(0).nullable().default(null),
 });
 export type MindNode = z.infer<typeof MindNodeSchema>;
 export type MindNodeInput = z.input<typeof MindNodeSchema>;

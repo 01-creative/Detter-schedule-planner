@@ -296,7 +296,7 @@ AI 输出建议 → 用户确认 → 用 `triage_inbox` 批量写入（或手动
                                       ├─ 读 settings: ai.chat.*（含真实密钥，仅服务端内部）
                                       ├─ buildSystemPrompt(preset, now, timezone, listMcpTools())
                                       ├─ 调厂商 {baseUrl}/chat/completions（OpenAI 格式，60s 超时）
-                                      ├─ 若返回 tool_calls → callMcpTool(...)（scope 检查 + 审计，最多 5 轮）
+├─ 若返回 tool_calls → callMcpTool(...)（scope 检查 + 审计，最多 12 轮）
                                       └─ 返回 { message, toolCalls[], model }
 ```
 
@@ -314,7 +314,7 @@ AI 输出建议 → 用户确认 → 用 `triage_inbox` 批量写入（或手动
 
 - 真实 DeepSeek / OpenAI 接口未纳入自动化测试（测试用假 `fetch` 固定工具循环、错误映射与图片片段）；上线后需用真实 key 手测一次。
 - 删除类操作目前是提示词规则 + 审计，不是服务端硬确认；`baseUrl` 由用户自填（自托管单用户场景视为可接受）。
-- 非流式返回：工具循环最多 5 轮，单轮总时长受 60s 超时限制。
+- 非流式返回：工具循环最多 12 轮，单轮总时长受 60s 超时限制。
 
 ---
 

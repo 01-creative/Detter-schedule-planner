@@ -20,7 +20,7 @@ import { call, createTestServer, setupUser, type TestServer } from "./helpers";
  * - 密钥掩码 / PUT 回传掩码不覆盖 / 显式清除；
  * - 未配置密钥、厂商 401、图片不支持等错误归一化且不回显密钥；
  * - 图片消息 → image_url 内容片段；
- * - 未知预设回退默认、只读预设（今日安排）硬性写保护、5 轮上限；
+ * - 未知预设回退默认、只读预设（今日安排）硬性写保护、12 轮上限；
  * - 请求体大小 / 图片数量限制；
  * - 系统提示词纯函数（当前时间、工具清单、预设差异）。
  */
@@ -145,6 +145,42 @@ afterEach(() => {
 });
 
 describe("AI 对话服务端 · 工具循环", () => {
+  it("create_task 建的是日程时，结果摘要标明（日程）", async () => {
+    const server = await createTestServer({ now: () => NOW });
+    const cookie = await setupUser(server);
+    await configureAi(server, cookie);
+
+    mockProvider((_request, index) => {
+      if (index === 0) {
+        return completionResponse({
+          content: null,
+          tool_calls: [
+            toolCall("create_task", {
+              title: "暖心行动围巾提交",
+              kind: "event",
+              startAt: NOW,
+              endAt: NOW + 6 * 3_600_000,
+            }),
+          ],
+        });
+      }
+      return completionResponse({ content: "已创建日程「暖心行动围巾提交」。" });
+    });
+
+    const result = await call<AiChatResponse>(server, "POST", "/api/v1/ai/chat", {
+      cookie,
+      body: {
+        preset: "add-task",
+        messages: [{ role: "user", content: "12/27 16:00-22:00 暖心行动围巾提交" }],
+      },
+    });
+
+    expect(result.status).toBe(200);
+    expect(result.body.data?.toolCalls[0]).toMatchObject({ name: "create_task", ok: true });
+    expect(result.body.data?.toolCalls[0]?.resultPreview).toContain("暖心行动围巾提交");
+    expect(result.body.data?.toolCalls[0]?.resultPreview).toContain("（日程）");
+  });
+
   it("第一轮返回 create_task → 服务端执行 → 第二轮拿到工具结果并给出最终文本", async () => {
     const server = await createTestServer({ now: () => NOW });
     const cookie = await setupUser(server);
@@ -231,7 +267,7 @@ describe("AI 对话服务端 · 工具循环", () => {
     expect(audits[0]?.actor).toBe("ai:web");
   });
 
-  it("模型连续 5 轮都只调工具时停下并给出收尾文本（不会无限循环）", async () => {
+  it("模型连续 12 轮都只调工具时停下并给出收尾文本（不会无限循环）", async () => {
     const server = await createTestServer({ now: () => NOW });
     const cookie = await setupUser(server);
     await configureAi(server, cookie);
@@ -249,11 +285,11 @@ describe("AI 对话服务端 · 工具循环", () => {
     });
 
     expect(result.status).toBe(200);
-    expect(fetchMock).toHaveBeenCalledTimes(5);
+    expect(fetchMock).toHaveBeenCalledTimes(12);
     const data = result.body.data;
-    expect(data?.toolCalls).toHaveLength(5);
+    expect(data?.toolCalls).toHaveLength(12);
     expect(data?.toolCalls.every((item) => item.name === "list_tasks" && item.ok)).toBe(true);
-    expect(data?.message.content).toContain("5 轮");
+    expect(data?.message.content).toContain("12 轮");
   });
 
   it("工具失败不中断对话：错误作为 tool 消息回填，模型可继续给出说明", async () => {

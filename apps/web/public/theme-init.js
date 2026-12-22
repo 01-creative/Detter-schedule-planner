@@ -8,6 +8,7 @@
  *
  * 本文件必须保持 ES5 语法且同步执行：它跑在任何模块之前。
  */
+/* global localStorage, window, document */
 (function () {
   try {
     var saved = localStorage.getItem("detter.theme") || "system";

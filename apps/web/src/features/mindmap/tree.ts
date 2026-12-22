@@ -185,12 +185,12 @@ export function buildMindTree(input: readonly MindNode[]): MindTree {
       for (let index = children.length - 1; index >= 0; index -= 1) {
         const childId = children[index]!;
         const childNode = byId.get(childId)!;
+        const explicitSide = childNode.side === 1 || childNode.side === -1 ? childNode.side : null;
         const side: NodeSide | 0 =
-          current.side === 0
-            ? childNode.side === 1 || childNode.side === -1
-              ? childNode.side
-              : ((childNode.sortIndex % 2 === 0 ? 1 : -1) as NodeSide)
-            : current.side;
+          explicitSide ??
+          (current.side === 0
+            ? ((childNode.sortIndex % 2 === 0 ? 1 : -1) as NodeSide)
+            : current.side);
         stack.push({ id: childId, depth: current.depth + 1, side, hidden: nextHidden });
       }
     }

@@ -1,4 +1,3 @@
-import type { MindNode } from "@detter/shared";
 import type { Point } from "./camera";
 import type { LayoutNode, MindLayout } from "./layout";
 import { subtreeIds, type MindTree } from "./tree";
@@ -65,7 +64,12 @@ export function rectsOverlap(
   a: { left: number; top: number; width: number; height: number },
   b: { left: number; top: number; width: number; height: number },
 ): boolean {
-  return a.left <= b.left + b.width && a.left + a.width >= b.left && a.top <= b.top + b.height && a.top + a.height >= b.top;
+  return (
+    a.left <= b.left + b.width &&
+    a.left + a.width >= b.left &&
+    a.top <= b.top + b.height &&
+    a.top + a.height >= b.top
+  );
 }
 
 /** outer 是否完整包住 inner。 */
@@ -214,18 +218,8 @@ export function planDragMoves(input: DragMoveInput): PlannedMove[] {
       id,
       x: Math.round(node.x + effective.x),
       y: Math.round(node.y + effective.y),
-      pinned: true,
+      pinned: node.locked,
     });
-  }
-
-  if (mode === "self") {
-    for (const childId of anchor.childIds) {
-      if (seen.has(childId)) continue;
-      const child = layout.byId.get(childId);
-      if (!child) continue;
-      seen.add(childId);
-      moves.push({ id: childId, x: Math.round(child.x), y: Math.round(child.y), pinned: true });
-    }
   }
 
   return moves;
@@ -288,9 +282,9 @@ export function planTidyMoves(layout: MindLayout, options: TidyOptions = {}): Pl
   for (const node of layout.nodes) {
     const x = targetX.get(node.id) ?? snapToGrid(node.x, grid);
     const y = targetY.get(node.id) ?? snapToGrid(node.y, grid);
-    // 已经固定且正好在格点上：不写库，避免「整理」产生一堆无意义的 outbox
-    if (node.pinned && Math.round(node.x) === x && Math.round(node.y) === y) continue;
-    moves.push({ id: node.id, x, y, pinned: true });
+    // 已经在格点上：不写库，避免「整理」产生一堆无意义的 outbox
+    if (Math.round(node.x) === x && Math.round(node.y) === y) continue;
+    moves.push({ id: node.id, x, y, pinned: node.locked });
   }
 
   return moves;
@@ -336,20 +330,3 @@ export function keepsVerticalOrder(
 /* -------------------------------------------------------------------------- */
 /*                              本地 pinned 迁移                                */
 /* -------------------------------------------------------------------------- */
-
-/**
- * 迁移前的数据没有 `pinned` 字段（Dexie 读出来是 undefined；从老服务端同步来的行
- * 会被 zod 补成 false）。用户给的规则：「旧数据里 x/y 非 0 的视为 true」。
- *
- * 这是一个**只加不减**的归一化：只会把「坐标非 0 却说没固定」的行标成固定，
- * 永远不会把已经固定的节点改成未固定，所以重复执行也不会破坏数据。
- */
-export function planPinnedMigration(nodes: readonly MindNode[]): MindNode[] {
-  const changed: MindNode[] = [];
-  for (const node of nodes) {
-    if (node.deletedAt) continue;
-    const legacyPosition = node.x !== 0 || node.y !== 0;
-    if (legacyPosition && node.pinned !== true) changed.push({ ...node, pinned: true });
-  }
-  return changed;
-}

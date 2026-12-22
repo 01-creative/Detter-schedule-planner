@@ -14,6 +14,7 @@ import {
 import { useToast } from "@detter/ui";
 import { useUIStore } from "@/stores/ui";
 import { ConfirmDialog } from "@/components/common/ConfirmDialog";
+import { db } from "@/db";
 import { createTaskFromGoal } from "@/features/goals/goal-actions";
 import { openGoalDialog } from "@/features/goals/goal-dialog";
 import { useQuadrantDrag } from "./DragProvider";
@@ -85,6 +86,8 @@ interface MenuState {
 type MoveSnapshot = Pick<Task, "posX" | "posY" | "quadrant"> &
   Partial<Pick<Task, "velocityX" | "velocityY" | "velocityAt" | "velocityStopAt">>;
 
+class StaleRedoError extends Error {}
+
 function snapshotBeforeMove(task: Task): MoveSnapshot {
   const base: MoveSnapshot = { posX: task.posX, posY: task.posY, quadrant: task.quadrant };
   if (!hasMotion(task)) return base;
@@ -100,6 +103,19 @@ function snapshotBeforeMove(task: Task): MoveSnapshot {
 function isTyping(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false;
   return Boolean(target.closest("input, textarea, select, [contenteditable='true']"));
+}
+
+/** 任务数据指纹：撤销后如果又发生编辑/新建，重做前先拦下来。 */
+async function taskDataSignature(): Promise<string> {
+  const rows = await db.tasks.toArray();
+  return rows
+    .slice()
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map(
+      (task) =>
+        `${task.id}:${task.updatedAt}:${task.deletedAt ?? ""}:${task.quadrant}:${task.posX}:${task.posY}`,
+    )
+    .join("|");
 }
 
 /**
@@ -179,6 +195,9 @@ export function QuadrantBoard() {
   const pendingClick = useRef<{ id: string; timer: number } | null>(null);
   const undoTimer = useRef<number | null>(null);
   const undoActionRef = useRef<(() => Promise<void>) | null>(null);
+  const redoTimer = useRef<number | null>(null);
+  const redoActionRef = useRef<(() => Promise<void>) | null>(null);
+  const redoNextRef = useRef<(() => Promise<void>) | null>(null);
 
   const tasksById = useMemo(() => new Map(tasks.map((task) => [task.id, task])), [tasks]);
   const goalsById = useMemo(() => new Map(goals.map((goal) => [goal.id, goal])), [goals]);
@@ -217,6 +236,7 @@ export function QuadrantBoard() {
     () => () => {
       if (pendingClick.current) window.clearTimeout(pendingClick.current.timer);
       if (undoTimer.current) window.clearTimeout(undoTimer.current);
+      if (redoTimer.current) window.clearTimeout(redoTimer.current);
     },
     [],
   );
@@ -289,8 +309,16 @@ export function QuadrantBoard() {
   /* ------------------------------- 撤销条 -------------------------------- */
 
   const showUndo = useCallback(
-    (state: Omit<UndoState, "expiresAt">, action: () => Promise<void>) => {
+    (
+      state: Omit<UndoState, "expiresAt">,
+      action: () => Promise<void>,
+      redo?: () => Promise<void>,
+    ) => {
       if (undoTimer.current) window.clearTimeout(undoTimer.current);
+      if (redoTimer.current) window.clearTimeout(redoTimer.current);
+      redoTimer.current = null;
+      redoActionRef.current = null;
+      redoNextRef.current = redo ?? null;
       undoActionRef.current = action;
       setUndo({ ...state, expiresAt: Date.now() + 5000 });
       undoTimer.current = window.setTimeout(() => {
@@ -309,13 +337,54 @@ export function QuadrantBoard() {
     }
     const action = undoActionRef.current;
     undoActionRef.current = null;
+    const redo = redoNextRef.current;
+    redoNextRef.current = null;
     setUndo(null);
     if (!action) return;
     try {
       await action();
-      toast({ title: "已撤销", tone: "success" });
+      if (redo) {
+        const baseline = await taskDataSignature().catch(() => null);
+        redoActionRef.current = async () => {
+          if (baseline !== null) {
+            const current = await taskDataSignature().catch(() => null);
+            if (current !== baseline) {
+              throw new StaleRedoError();
+            }
+          }
+          await redo();
+        };
+        if (redoTimer.current) window.clearTimeout(redoTimer.current);
+        redoTimer.current = window.setTimeout(() => {
+          redoTimer.current = null;
+          redoActionRef.current = null;
+        }, 6000);
+        toast({ title: "已撤销", description: "按 Ctrl+Y 可重做", tone: "success" });
+      } else {
+        toast({ title: "已撤销", tone: "success" });
+      }
     } catch {
       toast({ title: "撤销失败", description: "请刷新后再试", tone: "danger" });
+    }
+  }, [toast]);
+
+  const handleRedo = useCallback(async () => {
+    if (redoTimer.current) {
+      window.clearTimeout(redoTimer.current);
+      redoTimer.current = null;
+    }
+    const action = redoActionRef.current;
+    redoActionRef.current = null;
+    if (!action) return;
+    try {
+      await action();
+      toast({ title: "已重做", tone: "success" });
+    } catch (error) {
+      if (error instanceof StaleRedoError) {
+        toast({ title: "任务已经变化，无法重做", tone: "danger" });
+      } else {
+        toast({ title: "重做失败", description: "请刷新后再试", tone: "danger" });
+      }
     }
   }, [toast]);
 
@@ -328,27 +397,40 @@ export function QuadrantBoard() {
 
   const rememberMove = useCallback(
     (task: Task, before: MoveSnapshot, message: string) => {
-      showUndo({ title: task.title, kind: "move", message }, async () => {
-        const current = tasksRef.current.find((entry) => entry.id === task.id);
-        if (!current) return;
+      const after = snapshotBeforeMove(task);
+      const patchFromSnapshot = (snapshot: MoveSnapshot): Partial<Task> => {
         const restore: Partial<Task> = {
-          posX: before.posX,
-          posY: before.posY,
-          quadrant: before.quadrant,
+          posX: snapshot.posX,
+          posY: snapshot.posY,
+          quadrant: snapshot.quadrant,
         };
         /*
-         * 运动点：撤销必须把速度、锚点与中止点一起还原。
+         * 运动点：撤销 / 重做必须把速度、锚点与中止点一起还原。
          * 只还原坐标会把新锚点留在原地、旧速度继续跑，点会从错误的位置出发。
          */
-        if (before.velocityAt !== undefined) {
-          restore.velocityX = before.velocityX ?? 0;
-          restore.velocityY = before.velocityY ?? 0;
-          restore.velocityAt = before.velocityAt ?? null;
-          restore.velocityStopAt = before.velocityStopAt ?? null;
+        if (snapshot.velocityAt !== undefined) {
+          restore.velocityX = snapshot.velocityX ?? 0;
+          restore.velocityY = snapshot.velocityY ?? 0;
+          restore.velocityAt = snapshot.velocityAt ?? null;
+          restore.velocityStopAt = snapshot.velocityStopAt ?? null;
         }
-        await patchTask(current, restore);
-        focusTask(task.id);
-      });
+        return restore;
+      };
+      showUndo(
+        { title: task.title, kind: "move", message },
+        async () => {
+          const current = tasksRef.current.find((entry) => entry.id === task.id);
+          if (!current) return;
+          await patchTask(current, patchFromSnapshot(before));
+          focusTask(task.id);
+        },
+        async () => {
+          const current = tasksRef.current.find((entry) => entry.id === task.id);
+          if (!current) return;
+          await patchTask(current, patchFromSnapshot(after));
+          focusTask(task.id);
+        },
+      );
     },
     [focusTask, showUndo],
   );
@@ -366,6 +448,9 @@ export function QuadrantBoard() {
         async () => {
           await restoreTask(task);
           focusTask(task.id);
+        },
+        async () => {
+          await removeTask(task);
         },
       );
       await removeTask(task);
@@ -777,10 +862,21 @@ export function QuadrantBoard() {
       // 输入中一律放行：Delete / Ctrl+Z / 方向键都不该被板子劫持
       if (isTyping(event.target)) return;
 
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "z") {
+      const key = event.key.toLowerCase();
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && key === "z" && !event.shiftKey) {
         if (!undoActionRef.current) return;
         event.preventDefault();
         void handleUndo();
+        return;
+      }
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        !event.altKey &&
+        (key === "y" || (key === "z" && event.shiftKey))
+      ) {
+        if (!redoActionRef.current) return;
+        event.preventDefault();
+        void handleRedo();
         return;
       }
       if (event.altKey || event.shiftKey) return;
@@ -815,7 +911,7 @@ export function QuadrantBoard() {
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [deleteWithUndo, handleMoveTo, handleUndo, inline, menu, selectedId, tasksById]);
+  }, [deleteWithUndo, handleMoveTo, handleRedo, handleUndo, inline, menu, selectedId, tasksById]);
 
   const handleFocusCapture = useCallback((event: ReactFocusEvent<HTMLDivElement>) => {
     const id = eventElement(event.target)

@@ -2,13 +2,19 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { TaskSchema } from "@detter/shared";
 import type { Task } from "@detter/shared";
 import { db } from "@/db";
-import { createMindMap, createNode, moveNodes, patchNode } from "../mindmap-actions";
+import {
+  alignChildrenToParent,
+  createMindMap,
+  createNode,
+  moveNodes,
+  patchNode,
+} from "../mindmap-actions";
+import { layoutMindMap } from "../layout";
 import {
   convertNodeToTask,
   deleteSubtree,
   generateFromGoal,
   pinNode,
-  reparentNode,
   resolveGoalId,
   restoreNodes,
   setLinkedTaskDone,
@@ -58,7 +64,7 @@ describe("建图与建节点", () => {
     });
   });
 
-  it("拖到空白 → 写坐标并固定；拖到节点上 → 改父级、清空坐标并解除固定", async () => {
+  it("显式 pinNode → 写绝对坐标并硬固定", async () => {
     const map = await createMindMap({ title: "图" });
     const root = await createNode({ mapId: map.id, parentId: null, text: "根" });
     const child = await createNode({ mapId: map.id, parentId: root.id, text: "子", sortIndex: 0 });
@@ -67,29 +73,162 @@ describe("建图与建节点", () => {
     expect(pinned.x).toBe(321);
     expect(pinned.y).toBe(-48);
     expect(pinned.pinned).toBe(true);
-
-    const moved = await reparentNode(pinned, root.id, 2);
-    expect(moved.parentId).toBe(root.id);
-    expect(moved.sortIndex).toBe(2);
-    expect([moved.x, moved.y]).toEqual([0, 0]);
-    expect(moved.pinned).toBe(false);
+    expect(pinned.locked).toBe(true);
   });
 
   it("批量移动走命令层：一次事务写完整组坐标与固定状态", async () => {
     const map = await createMindMap({ title: "图" });
-    const root = await createNode({ mapId: map.id, parentId: null, text: "根" });
-    const child = await createNode({ mapId: map.id, parentId: root.id, text: "子", sortIndex: 0 });
+    const root = await createNode({
+      mapId: map.id,
+      parentId: null,
+      text: "根",
+      locked: true,
+    });
+    const child = await createNode({
+      mapId: map.id,
+      parentId: root.id,
+      text: "子",
+      sortIndex: 0,
+      locked: true,
+    });
 
     await moveNodes(map.id, [
       { id: root.id, x: 120, y: 96, pinned: true },
       { id: child.id, x: 216, y: 96, pinned: true },
     ]);
 
-    expect(await db.mindNodes.get(root.id)).toMatchObject({ x: 120, y: 96, pinned: true });
-    expect(await db.mindNodes.get(child.id)).toMatchObject({ x: 216, y: 96, pinned: true });
+    expect(await db.mindNodes.get(root.id)).toMatchObject({
+      x: 120,
+      y: 96,
+      pinned: true,
+      locked: true,
+    });
+    expect(await db.mindNodes.get(child.id)).toMatchObject({
+      x: 216,
+      y: 96,
+      pinned: true,
+      locked: true,
+    });
     // 一次命令 = 一个 outbox 事务批次，两条节点各推一条 op（不重复、不丢）
     const ops = await db.outbox.toArray();
-    expect(ops.filter((op) => op.entity === "mindNode" && op.entityId === child.id)).toHaveLength(2);
+    expect(ops.filter((op) => op.entity === "mindNode" && op.entityId === child.id)).toHaveLength(
+      2,
+    );
+  });
+
+  it("软移动写 offset，不把节点变成硬固定", async () => {
+    const map = await createMindMap({ title: "图" });
+    const root = await createNode({ mapId: map.id, parentId: null, text: "根" });
+    const child = await createNode({
+      mapId: map.id,
+      parentId: root.id,
+      text: "子",
+      sortIndex: 0,
+    });
+
+    await moveNodes(map.id, [{ id: child.id, x: 300, y: 200, pinned: false }]);
+
+    const base = layoutMindMap(await aliveNodes(), { structuralOnly: true }).byId.get(child.id)!;
+    expect(await db.mindNodes.get(child.id)).toMatchObject({
+      x: 300,
+      y: 200,
+      pinned: false,
+      locked: false,
+      offsetX: Math.round(300 - base.baseX),
+      offsetY: Math.round(200 - base.baseY),
+    });
+  });
+
+  it("moveNodes 以节点当前 locked 为准：旧快照的 pinned=true 不会重新锁上", async () => {
+    const map = await createMindMap({ title: "图" });
+    const root = await createNode({ mapId: map.id, parentId: null, text: "根" });
+    const child = await createNode({
+      mapId: map.id,
+      parentId: root.id,
+      text: "子",
+      sortIndex: 0,
+    });
+    const hard = await patchNode(child, { locked: true, pinned: true, x: 500, y: 300 });
+    await patchNode(hard, { locked: false, pinned: false });
+
+    await moveNodes(map.id, [{ id: child.id, x: 100, y: 100, pinned: true }]);
+
+    expect(await db.mindNodes.get(child.id)).toMatchObject({
+      x: 100,
+      y: 100,
+      pinned: false,
+      locked: false,
+    });
+  });
+
+  it("重挂走 moveNodes：保留落点与侧向，不清成 (0,0)", async () => {
+    const map = await createMindMap({ title: "图" });
+    const root = await createNode({ mapId: map.id, parentId: null, text: "根" });
+    const target = await createNode({ mapId: map.id, parentId: root.id, text: "新父" });
+    const child = await createNode({ mapId: map.id, parentId: root.id, text: "子" });
+
+    await moveNodes(map.id, [
+      { id: child.id, x: 420, y: 310, pinned: false, parentId: target.id, sortIndex: 0, side: 1 },
+    ]);
+
+    const stored = await db.mindNodes.get(child.id);
+    expect(stored).toMatchObject({
+      parentId: target.id,
+      sortIndex: 0,
+      side: 1,
+      x: 420,
+      y: 310,
+      pinned: false,
+      locked: false,
+    });
+    const alive = await aliveNodes();
+    const base = layoutMindMap(alive, { structuralOnly: true }).byId.get(child.id)!;
+    expect(stored).toMatchObject({
+      offsetX: Math.round(420 - base.baseX),
+      offsetY: Math.round(310 - base.baseY),
+    });
+    expect(layoutMindMap(alive).byId.get(child.id)).toMatchObject({ x: 420, y: 310 });
+  });
+
+  it("新子节点对齐后，兄弟分支共享父偏移，父节点居中于子节点", async () => {
+    const map = await createMindMap({ title: "图" });
+    const root = await createNode({ mapId: map.id, parentId: null, text: "根" });
+    const parent = await createNode({ mapId: map.id, parentId: root.id, text: "父" });
+    const a = await createNode({
+      mapId: map.id,
+      parentId: parent.id,
+      text: "A",
+      sortIndex: 0,
+    });
+    const b = await createNode({
+      mapId: map.id,
+      parentId: parent.id,
+      text: "B",
+      sortIndex: 1,
+    });
+    await patchNode(parent, { offsetX: 100, offsetY: 40 });
+    await patchNode(a, { offsetX: -30, offsetY: 0 });
+    await patchNode(b, { offsetX: 200, offsetY: 0 });
+    const c = await createNode({
+      mapId: map.id,
+      parentId: parent.id,
+      text: "C",
+      sortIndex: 2,
+    });
+
+    await alignChildrenToParent(map.id, parent.id);
+
+    const stored = await aliveNodes();
+    for (const id of [a.id, b.id, c.id]) {
+      const node = stored.find((row) => row.id === id)!;
+      expect(node).toMatchObject({ offsetX: 100, offsetY: 40 });
+    }
+    const layout = layoutMindMap(stored);
+    const parentNode = layout.byId.get(parent.id)!;
+    const children = [a.id, b.id, c.id].map((id) => layout.byId.get(id)!);
+    const childCenterY =
+      children.reduce((sum, node) => sum + node.y + node.height / 2, 0) / children.length;
+    expect(parentNode.y + parentNode.height / 2).toBeCloseTo(childCenterY, 5);
   });
 
   it("批量移动跨图写入被拒绝（mapId 校验）", async () => {
@@ -108,10 +247,30 @@ describe("删除子树与撤销", () => {
   it("删掉的是一整棵子树，撤销后父子关系原样恢复", async () => {
     const map = await createMindMap({ title: "图" });
     const root = await createNode({ mapId: map.id, parentId: null, text: "根" });
-    const branch = await createNode({ mapId: map.id, parentId: root.id, text: "分支", sortIndex: 0 });
-    const leafA = await createNode({ mapId: map.id, parentId: branch.id, text: "叶A", sortIndex: 0 });
-    const leafB = await createNode({ mapId: map.id, parentId: branch.id, text: "叶B", sortIndex: 1 });
-    const sibling = await createNode({ mapId: map.id, parentId: root.id, text: "另一支", sortIndex: 1 });
+    const branch = await createNode({
+      mapId: map.id,
+      parentId: root.id,
+      text: "分支",
+      sortIndex: 0,
+    });
+    const leafA = await createNode({
+      mapId: map.id,
+      parentId: branch.id,
+      text: "叶A",
+      sortIndex: 0,
+    });
+    const leafB = await createNode({
+      mapId: map.id,
+      parentId: branch.id,
+      text: "叶B",
+      sortIndex: 1,
+    });
+    const sibling = await createNode({
+      mapId: map.id,
+      parentId: root.id,
+      text: "另一支",
+      sortIndex: 1,
+    });
 
     const tree = buildMindTree(await aliveNodes());
     const snapshots = await deleteSubtree(tree, branch.id);
