@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { Sheet, cn } from "@detter/ui";
 import { useUIStore } from "@/stores/ui";
 import { useIsMobile } from "@/features/quadrant/useMediaQuery";
+import { hasVisibleOverlay } from "@/lib/overlay";
 import { GoalDialog } from "./GoalDialog";
 import { GoalRail } from "./GoalRail";
 import { WorkItemRail } from "./WorkItemRail";
@@ -32,7 +33,7 @@ export function GoalRailShell() {
     if (!goalPanelOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
-      if (document.querySelector("[role='dialog'][aria-modal='true']")) return;
+      if (hasVisibleOverlay("[role='dialog'][aria-modal='true']")) return;
       setGoalPanelOpen(false);
     };
     document.addEventListener("keydown", onKeyDown);

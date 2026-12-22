@@ -5,6 +5,7 @@ import { BookOpen, Inbox, ListChecks, Search, Target } from "lucide-react";
 import { Dialog, Input, cn } from "@detter/ui";
 import { useInboxItems, useTasks } from "@/db/hooks";
 import { useAllCourses, useAllGoals } from "@/features/quadrant/queries";
+import { hasVisibleOverlay } from "@/lib/overlay";
 import { useUIStore } from "@/stores/ui";
 import { SEARCH_GROUP_LIMIT, searchAll, type SearchKind, type SearchResult } from "./searchModel";
 
@@ -74,15 +75,8 @@ export function GlobalSearchDialog() {
         return;
       }
       // 任何**可见**弹层（搜索、捕获、设置里的选择器、右键菜单）开着时都不抢 `/`。
-      // 注意 AI 助手面板常驻挂载、关闭时是 visibility:hidden，不能只按存在性判断。
-      const hasOpenOverlay = [...document.querySelectorAll('[role="dialog"], [role="menu"]')].some(
-        (element) => {
-          const style = window.getComputedStyle(element);
-          if (style.visibility === "hidden" || style.display === "none") return false;
-          return element.getAttribute("aria-hidden") !== "true";
-        },
-      );
-      if (hasOpenOverlay) return;
+      // AI 助手面板常驻挂载、关闭时是 visibility:hidden，不能只按存在性判断。
+      if (hasVisibleOverlay('[role="dialog"], [role="menu"]')) return;
       event.preventDefault();
       setOpen(true);
     };

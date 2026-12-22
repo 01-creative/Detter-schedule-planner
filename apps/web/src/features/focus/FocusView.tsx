@@ -6,6 +6,7 @@ import { LoadingState } from "@/components/common/LoadingState";
 import { PageHeading } from "@/components/common/PageHeading";
 import { useTasks } from "@/db/hooks";
 import { formatWhen } from "@/lib/format";
+import { hasVisibleOverlay } from "@/lib/overlay";
 import { FocusMiniBar } from "./FocusMiniBar";
 import { FocusRing } from "./FocusRing";
 import { PomodoroSettingsDialog } from "./PomodoroSettingsDialog";
@@ -127,7 +128,7 @@ export function FocusView() {
       const tag = target?.tagName ?? "";
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || tag === "BUTTON") return;
       if (target?.isContentEditable) return;
-      if (document.querySelector('[role="dialog"]')) return;
+      if (hasVisibleOverlay()) return;
 
       event.preventDefault();
       if (pomodoro.isRunning) {
@@ -278,7 +279,9 @@ export function FocusView() {
                 {activeTask ? (
                   <>
                     <p className="mt-2 text-body font-strong text-ink-900">{activeTask.title}</p>
-                    <p className="mt-0.5 text-caption text-ink-500">{formatWhen(activeTask, now)}</p>
+                    <p className="mt-0.5 text-caption text-ink-500">
+                      {formatWhen(activeTask, now)}
+                    </p>
                   </>
                 ) : (
                   <>
@@ -352,8 +355,8 @@ export function FocusView() {
                 {todaySessions.map((session) => {
                   const label =
                     session.kind === "focus"
-                      ? (session.taskId ? (taskById.get(session.taskId)?.title ?? null) : null) ??
-                        "未绑定任务"
+                      ? ((session.taskId ? (taskById.get(session.taskId)?.title ?? null) : null) ??
+                        "未绑定任务")
                       : phaseLabel(session.kind);
                   return (
                     <li
@@ -371,9 +374,13 @@ export function FocusView() {
                             session.kind === "focus" ? "var(--accent)" : "var(--success)",
                         }}
                       />
-                      <span className="min-w-0 flex-1 truncate text-body text-ink-900">{label}</span>
+                      <span className="min-w-0 flex-1 truncate text-body text-ink-900">
+                        {label}
+                      </span>
                       {session.interruptions > 0 && (
-                        <span className="text-micro text-ink-300">暂停 {session.interruptions}</span>
+                        <span className="text-micro text-ink-300">
+                          暂停 {session.interruptions}
+                        </span>
                       )}
                       <Badge tone={session.completed ? "neutral" : "warning"}>
                         {session.completed ? phaseLabel(session.kind) : "中断"}

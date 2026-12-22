@@ -4,6 +4,7 @@ import { useNavigate } from "react-router-dom";
 import { ChevronLeft, CornerDownRight, MousePointerClick, Undo2, X } from "lucide-react";
 import type { Goal, MindMap, MindNode, Task } from "@detter/shared";
 import { cn, useToast } from "@detter/ui";
+import { hasVisibleOverlay } from "@/lib/overlay";
 import {
   cameraCenter,
   cameraFromCenter,
@@ -18,13 +19,7 @@ import {
   type Camera,
   type ViewportSize,
 } from "./camera";
-import {
-  cullLayout,
-  edgePath,
-  layoutMindMap,
-  type LayoutNode,
-  type MindLayout,
-} from "./layout";
+import { cullLayout, edgePath, layoutMindMap, type LayoutNode, type MindLayout } from "./layout";
 import {
   findNodeAt,
   midpoint,
@@ -426,7 +421,9 @@ export function MindMapStage({
         setCameraAndPersist(panBy(current, -event.deltaX, -event.deltaY));
         return;
       }
-      setCameraAndPersist(zoomAtPoint(current, current.zoom * wheelZoomFactor(event.deltaY), point.x, point.y));
+      setCameraAndPersist(
+        zoomAtPoint(current, current.zoom * wheelZoomFactor(event.deltaY), point.x, point.y),
+      );
     };
     element.addEventListener("wheel", onWheel, { passive: false });
     return () => element.removeEventListener("wheel", onWheel);
@@ -621,11 +618,7 @@ export function MindMapStage({
       if (spaceHeld) {
         const container = containerRef.current;
         if (!container) return;
-        const local = toLocalPoint(
-          container.getBoundingClientRect(),
-          event.clientX,
-          event.clientY,
-        );
+        const local = toLocalPoint(container.getBoundingClientRect(), event.clientX, event.clientY);
         panRef.current = {
           pointerId: event.pointerId,
           startClient: local,
@@ -645,7 +638,8 @@ export function MindMapStage({
       for (const id of selection) {
         for (const member of subtreeIds(layout.tree, id)) candidateIds.add(member);
       }
-      const edgeLayer = containerRef.current?.querySelector('[data-testid="mindmap-edges"]') ?? null;
+      const edgeLayer =
+        containerRef.current?.querySelector('[data-testid="mindmap-edges"]') ?? null;
       const dragEdges: DragEdge[] = layout.edges
         .filter((edge) => candidateIds.has(edge.fromId) || candidateIds.has(edge.toId))
         .map((edge) => ({
@@ -679,10 +673,15 @@ export function MindMapStage({
         const dx = moveEvent.clientX - drag.startClient.x;
         const dy = moveEvent.clientY - drag.startClient.y;
         if (!drag.moved) {
-          if (!movedBeyondThreshold(drag.startClient, { x: moveEvent.clientX, y: moveEvent.clientY })) return;
+          if (
+            !movedBeyondThreshold(drag.startClient, { x: moveEvent.clientX, y: moveEvent.clientY })
+          )
+            return;
           drag.moved = true;
           setDraggingIds(
-            drag.mode === "self" ? [drag.id] : dragGroupIds(layout.tree, drag.id, drag.mode, drag.selection),
+            drag.mode === "self"
+              ? [drag.id]
+              : dragGroupIds(layout.tree, drag.id, drag.mode, drag.selection),
           );
         }
 
@@ -712,7 +711,11 @@ export function MindMapStage({
 
         const container = containerRef.current;
         if (!container) return;
-        const local = toLocalPoint(container.getBoundingClientRect(), moveEvent.clientX, moveEvent.clientY);
+        const local = toLocalPoint(
+          container.getBoundingClientRect(),
+          moveEvent.clientX,
+          moveEvent.clientY,
+        );
         // 改父级只对「拖单个节点」有意义：整棵子树/多选拖动不重挂结构
         const target = drag.mode === "self" ? findNodeAt(screenRects(), local, drag.exclude) : null;
         if (target !== drag.targetId) {
@@ -781,9 +784,7 @@ export function MindMapStage({
           return;
         }
         const hits = nodesInRect(screenRects(), latest);
-        setSelectedIds(
-          session.additive ? mergeSelection(selectedIdsRef.current, hits) : hits,
-        );
+        setSelectedIds(session.additive ? mergeSelection(selectedIdsRef.current, hits) : hits);
       };
       window.addEventListener("pointermove", onMove);
       window.addEventListener("pointerup", onEnd);
@@ -862,7 +863,11 @@ export function MindMapStage({
           if (!movedBeyondThreshold(session.startClient, local)) return;
           session.moved = true;
         }
-        const next = panBy(session.startCamera, local.x - session.startClient.x, local.y - session.startClient.y);
+        const next = panBy(
+          session.startCamera,
+          local.x - session.startClient.x,
+          local.y - session.startClient.y,
+        );
         cameraRef.current = next;
         setCamera(next);
       };
@@ -965,25 +970,22 @@ export function MindMapStage({
     [beginMarquee, beginButtonPan],
   );
 
-  const handleContainerPointerMove = useCallback(
-    (event: ReactPointerEvent<HTMLDivElement>) => {
-      const container = containerRef.current;
-      if (!container) return;
-      const local = toLocalPoint(container.getBoundingClientRect(), event.clientX, event.clientY);
-      if (pointersRef.current.has(event.pointerId)) pointersRef.current.set(event.pointerId, local);
+  const handleContainerPointerMove = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+    const container = containerRef.current;
+    if (!container) return;
+    const local = toLocalPoint(container.getBoundingClientRect(), event.clientX, event.clientY);
+    if (pointersRef.current.has(event.pointerId)) pointersRef.current.set(event.pointerId, local);
 
-      const pinch = pinchRef.current;
-      if (pinch && pointersRef.current.size >= 2) {
-        const points = [...pointersRef.current.values()];
-        const first = points[0]!;
-        const second = points[1]!;
-        const result = pinchCamera(pinch, midpoint(first, second), distanceBetween(first, second));
-        cameraRef.current = result.camera;
-        setCamera(result.camera);
-      }
-    },
-    [],
-  );
+    const pinch = pinchRef.current;
+    if (pinch && pointersRef.current.size >= 2) {
+      const points = [...pointersRef.current.values()];
+      const first = points[0]!;
+      const second = points[1]!;
+      const result = pinchCamera(pinch, midpoint(first, second), distanceBetween(first, second));
+      cameraRef.current = result.camera;
+      setCamera(result.camera);
+    }
+  }, []);
 
   const handleContainerPointerUp = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -996,14 +998,11 @@ export function MindMapStage({
     [saveViewportNow],
   );
 
-  const handleContainerPointerCancel = useCallback(
-    (event: ReactPointerEvent<HTMLDivElement>) => {
-      pointersRef.current.delete(event.pointerId);
-      pinchRef.current = null;
-      if (panRef.current?.pointerId === event.pointerId) panRef.current = null;
-    },
-    [],
-  );
+  const handleContainerPointerCancel = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+    pointersRef.current.delete(event.pointerId);
+    pinchRef.current = null;
+    if (panRef.current?.pointerId === event.pointerId) panRef.current = null;
+  }, []);
 
   const handleContextMenu = useCallback((event: ReactMouseEvent<HTMLDivElement>) => {
     // 只有「右键拖动平移」结束后的那一次菜单要被吃掉；右键单击照旧弹原生菜单
@@ -1244,7 +1243,7 @@ export function MindMapStage({
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       if (isTypingTarget(event.target)) return;
-      if (typeof document !== "undefined" && document.querySelector('[role="dialog"]')) return;
+      if (hasVisibleOverlay()) return;
       if (event.key === " " && !isInteractiveTarget(event.target)) {
         event.preventDefault();
         setSpaceHeld(true);
@@ -1368,8 +1367,14 @@ export function MindMapStage({
       >
         <MindEdges edges={edges} selectedIds={selectedIds} />
         {culled.nodes.map((node) => {
-          const linkedTask = node.node.kind === "task" && node.node.refId ? taskById.get(node.node.refId) : undefined;
-          const linkedGoal = node.node.kind === "goal" && node.node.refId ? goalById.get(node.node.refId) : undefined;
+          const linkedTask =
+            node.node.kind === "task" && node.node.refId
+              ? taskById.get(node.node.refId)
+              : undefined;
+          const linkedGoal =
+            node.node.kind === "goal" && node.node.refId
+              ? goalById.get(node.node.refId)
+              : undefined;
           return (
             <MindNodeCard
               key={node.id}
@@ -1441,7 +1446,12 @@ export function MindMapStage({
         />
       )}
 
-      <CanvasControls zoom={camera.zoom} onZoomIn={zoomIn} onZoomOut={zoomOut} onFit={fitToCanvas} />
+      <CanvasControls
+        zoom={camera.zoom}
+        onZoomIn={zoomIn}
+        onZoomOut={zoomOut}
+        onFit={fitToCanvas}
+      />
 
       {layout.nodes.length === 0 && (
         <div className="pointer-events-none absolute inset-0 grid place-items-center">
@@ -1461,7 +1471,8 @@ export function MindMapStage({
       <div className="pointer-events-none absolute bottom-3 left-3 hidden max-w-[60%] items-center gap-2 text-micro text-ink-300 md:flex">
         <MousePointerClick className="size-3" aria-hidden="true" />
         <span>
-          双击编辑 · Tab 子节点 · Enter 兄弟节点 · Delete 删除 · Shift 拖拽带走整棵子树 · 左键拖空白平移 · Shift 拖空白框选
+          双击编辑 · Tab 子节点 · Enter 兄弟节点 · Delete 删除 · Shift 拖拽带走整棵子树 ·
+          左键拖空白平移 · Shift 拖空白框选
         </span>
       </div>
 

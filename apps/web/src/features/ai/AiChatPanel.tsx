@@ -293,7 +293,8 @@ export function AiChatPanel() {
       <aside
         ref={panelRef}
         role="dialog"
-        aria-modal="true"
+        aria-modal={open ? "true" : undefined}
+        aria-hidden={!open}
         aria-label="AI 助手"
         tabIndex={-1}
         className={cn(
