@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { MindNodeSchema } from "@detter/shared";
 import type { MindNode } from "@detter/shared";
 import {
+  NODE_PAD_X,
   X_GAP,
   Y_GAP,
   cullLayout,
@@ -48,7 +49,22 @@ describe("estimateNodeSize", () => {
   });
 
   it("带引用条的节点要高出 20px（18 + 2）", () => {
-    expect(estimateNodeSize("任务", { chip: true }).height - estimateNodeSize("任务").height).toBe(20);
+    expect(estimateNodeSize("任务", { chip: true }).height - estimateNodeSize("任务").height).toBe(
+      20,
+    );
+  });
+
+  it("换行符按实际行数计高，不把多行文字当成一行", () => {
+    const one = estimateNodeSize("第一行");
+    const two = estimateNodeSize("第一行\n第二行");
+    expect(two.height - one.height).toBe(20);
+  });
+
+  it("中英数字混排（阅读准确率达到80%）不再把第二行挤出卡片", () => {
+    const size = estimateNodeSize("阅读准确率达到80%");
+    const available = size.width - NODE_PAD_X * 2 - 2;
+    // Chromium 实测这行文字宽约 126.4px；旧估算只有 148px 宽（内容区 122px）会折行
+    expect(available).toBeGreaterThanOrEqual(126.5);
   });
 });
 
@@ -79,7 +95,10 @@ describe("左右树布局", () => {
     expect(left.y - right.y).toBeGreaterThanOrEqual(Y_GAP);
     expect(root.row).toBeCloseTo((right.row + left.row) / 2, 5);
     // 父节点的纵向中心落在首尾子节点的中心之间
-    expect(root.y + root.height / 2).toBeCloseTo((right.y + right.height / 2 + left.y + left.height / 2) / 2, 5);
+    expect(root.y + root.height / 2).toBeCloseTo(
+      (right.y + right.height / 2 + left.y + left.height / 2) / 2,
+      5,
+    );
   });
 
   it("先序输出：父节点一定排在子节点前面", () => {
@@ -90,7 +109,13 @@ describe("左右树布局", () => {
 
   it("折叠的节点不为子树占行：收起后布局里只剩自己", () => {
     const nodes = buildSample();
-    nodes[0] = makeNode({ id: "root", text: "目标", parentId: null, sortIndex: 0, collapsed: true });
+    nodes[0] = makeNode({
+      id: "root",
+      text: "目标",
+      parentId: null,
+      sortIndex: 0,
+      collapsed: true,
+    });
     const layout = layoutMindMap(nodes);
     expect(layout.nodes.map((node) => node.id)).toEqual(["root"]);
     expect(layout.edges).toHaveLength(0);
@@ -103,7 +128,15 @@ describe("手动位置（pinned）", () => {
   it("pinned 节点用库里的坐标，子节点不再跟着平移", () => {
     const baseline = layoutMindMap(buildSample());
     const nodes = buildSample();
-    nodes[1] = makeNode({ id: "r1", text: "子一", parentId: "root", sortIndex: 0, x: 500, y: 100, pinned: true });
+    nodes[1] = makeNode({
+      id: "r1",
+      text: "子一",
+      parentId: "root",
+      sortIndex: 0,
+      x: 500,
+      y: 100,
+      pinned: true,
+    });
     const layout = layoutMindMap(nodes);
     const r1 = layout.byId.get("r1")!;
     const grandchild = layout.byId.get("r1a")!;
@@ -120,14 +153,30 @@ describe("手动位置（pinned）", () => {
 
   it("固定在原点 (0,0) 也生效：pinned=true 时不会被布局拉走", () => {
     const nodes = buildSample();
-    nodes[1] = makeNode({ id: "r1", text: "子一", parentId: "root", sortIndex: 0, x: 0, y: 0, pinned: true });
+    nodes[1] = makeNode({
+      id: "r1",
+      text: "子一",
+      parentId: "root",
+      sortIndex: 0,
+      x: 0,
+      y: 0,
+      pinned: true,
+    });
     const layout = layoutMindMap(nodes);
     expect(layout.byId.get("r1")).toMatchObject({ x: 0, y: 0, pinned: true });
   });
 
   it("pinned=false 时即使 x/y 非 0 也交给自动布局（显式字段优先）", () => {
     const nodes = buildSample();
-    nodes[1] = makeNode({ id: "r1", text: "子一", parentId: "root", sortIndex: 0, x: 500, y: 100, pinned: false });
+    nodes[1] = makeNode({
+      id: "r1",
+      text: "子一",
+      parentId: "root",
+      sortIndex: 0,
+      x: 500,
+      y: 100,
+      pinned: false,
+    });
     const layout = layoutMindMap(nodes);
     expect(layout.byId.get("r1")!.pinned).toBe(false);
     expect(layout.byId.get("r1")!.x).toBe(X_GAP);
@@ -151,7 +200,9 @@ describe("连线", () => {
     const child = layout.byId.get("r1")!;
     const expected = edgePath(parent, child);
     expect(edge.path).toBe(expected);
-    expect(edge.path.startsWith(`M ${parent.x + parent.width} ${parent.y + parent.height / 2}`)).toBe(true);
+    expect(
+      edge.path.startsWith(`M ${parent.x + parent.width} ${parent.y + parent.height / 2}`),
+    ).toBe(true);
     expect(edge.path.endsWith(`${child.x} ${child.y + child.height / 2}`)).toBe(true);
     expect(edge.path).toContain("C");
   });
@@ -176,9 +227,33 @@ describe("视口裁剪", () => {
   it("视口外的节点不渲染，±400 的余量内仍然渲染", () => {
     const nodes = [
       makeNode({ id: "root", text: "根", parentId: null, sortIndex: 0 }),
-      makeNode({ id: "near", text: "近", parentId: "root", sortIndex: 0, x: 1100, y: 0, pinned: true }),
-      makeNode({ id: "farParent", text: "远分支", parentId: "root", sortIndex: 2, x: 6000, y: 3000, pinned: true }),
-      makeNode({ id: "farChild", text: "远的子", parentId: "farParent", sortIndex: 0, x: 6220, y: 3000, pinned: true }),
+      makeNode({
+        id: "near",
+        text: "近",
+        parentId: "root",
+        sortIndex: 0,
+        x: 1100,
+        y: 0,
+        pinned: true,
+      }),
+      makeNode({
+        id: "farParent",
+        text: "远分支",
+        parentId: "root",
+        sortIndex: 2,
+        x: 6000,
+        y: 3000,
+        pinned: true,
+      }),
+      makeNode({
+        id: "farChild",
+        text: "远的子",
+        parentId: "farParent",
+        sortIndex: 0,
+        x: 6220,
+        y: 3000,
+        pinned: true,
+      }),
     ];
     const layout = layoutMindMap(nodes);
     const camera = { x: 0, y: 0, zoom: 1 };
@@ -197,7 +272,15 @@ describe("视口裁剪", () => {
     const nodes = [
       makeNode({ id: "root", text: "根", parentId: null, sortIndex: 0 }),
       makeNode({ id: "a", text: "甲", parentId: "root", sortIndex: 0 }),
-      makeNode({ id: "b", text: "乙", parentId: "root", sortIndex: 2, x: 1200, y: 0, pinned: true }),
+      makeNode({
+        id: "b",
+        text: "乙",
+        parentId: "root",
+        sortIndex: 2,
+        x: 1200,
+        y: 0,
+        pinned: true,
+      }),
     ];
     const layout = layoutMindMap(nodes);
     const at1 = cullLayout(layout, { x: 0, y: 0, zoom: 1 }, { width: 400, height: 300 }, 100);

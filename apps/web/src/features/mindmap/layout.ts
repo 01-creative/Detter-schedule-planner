@@ -87,13 +87,26 @@ export interface NodeSize {
   height: number;
 }
 
-/** 粗略估算一段文字的像素宽度：中文按 14px、西文按 7.4px，足够让宽度稳定而不抖动。 */
+/**
+ * 粗略估算一段文字的像素宽度：中文按 15px、西文/数字按 10px、空格 4.5px。
+ * 比实际字体略宽是故意的：旧值（中文 14 / 西文 7.4）在「阅读准确率达到80%」这类
+ * 中英数字混排上少估了 6px，卡片宽度算成 148px、实际文字 126px 放不下，
+ * 于是第二行被挤出卡片下沿。
+ */
 export function textWidthPx(text: string): number {
   let width = 0;
   for (const char of text) {
-    width += CJK_RE.test(char) ? 14 : char === " " ? 4 : 7.4;
+    if (char === "\n" || char === "\r") continue;
+    width += CJK_RE.test(char) ? 15 : char === " " ? 4.5 : 10;
   }
   return width;
+}
+
+/** 节点文字前面的图标 / 任务勾选框占掉的横向空间（含 gap）。 */
+export function leadingWidthForKind(kind: MindNodeKind): number {
+  if (kind === "task") return 22;
+  if (kind === "note" || kind === "goal" || kind === "kr") return 20;
+  return 0;
 }
 
 /**
@@ -105,21 +118,25 @@ export function textWidthPx(text: string): number {
  */
 export function estimateNodeSize(
   text: string,
-  options: { isRoot?: boolean; chip?: boolean } = {},
+  options: { isRoot?: boolean; chip?: boolean; leading?: number } = {},
 ): NodeSize {
   const content = text.trim().length > 0 ? text.trim() : "新节点";
-  const textWidth = textWidthPx(content);
+  const paragraphs = content.split(/\r?\n/);
+  const textWidth = paragraphs.reduce((max, paragraph) => Math.max(max, textWidthPx(paragraph)), 0);
+  const leading = Math.max(0, options.leading ?? 0);
   const minWidth = options.isRoot ? NODE_MIN_WIDTH + 20 : NODE_MIN_WIDTH;
   const width = Math.round(
-    Math.min(NODE_MAX_WIDTH, Math.max(minWidth, textWidth + NODE_PAD_X * 2 + 4)),
+    Math.min(NODE_MAX_WIDTH, Math.max(minWidth, textWidth + NODE_PAD_X * 2 + 16 + leading)),
   );
-  const available = Math.max(24, width - NODE_PAD_X * 2 - 2);
-  const lines = Math.max(1, Math.min(NODE_MAX_LINES, Math.ceil(textWidth / available)));
+  // 8px 安全边距（2px 边框 + 字体差异），宁可略宽也不让文字在卡片下沿溢出
+  const available = Math.max(24, width - NODE_PAD_X * 2 - 8 - leading);
+  let lineCount = 0;
+  for (const paragraph of paragraphs) {
+    lineCount += Math.max(1, Math.ceil(textWidthPx(paragraph) / available));
+  }
+  const lines = Math.max(1, Math.min(NODE_MAX_LINES, lineCount));
   const height =
-    lines * NODE_LINE_HEIGHT +
-    NODE_PAD_Y * 2 +
-    2 +
-    (options.chip ? NODE_CHIP_HEIGHT + 2 : 0);
+    lines * NODE_LINE_HEIGHT + NODE_PAD_Y * 2 + 2 + (options.chip ? NODE_CHIP_HEIGHT + 2 : 0);
   return { width, height };
 }
 
@@ -230,6 +247,7 @@ export function layoutMindMap(input: readonly MindNode[]): MindLayout {
     const size = estimateNodeSize(node.text ?? "", {
       isRoot,
       chip: nodeChipVisible(node.kind, node.refId),
+      leading: leadingWidthForKind(node.kind),
     });
 
     let row: number;
@@ -244,11 +262,7 @@ export function layoutMindMap(input: readonly MindNode[]): MindLayout {
 
     const depth = tree.depthOf.get(id) ?? 0;
     const side = tree.sideOf.get(id) ?? 0;
-    const x = isRoot
-      ? -size.width / 2
-      : side === -1
-        ? -depth * X_GAP - size.width
-        : depth * X_GAP;
+    const x = isRoot ? -size.width / 2 : side === -1 ? -depth * X_GAP - size.width : depth * X_GAP;
     const y = row * Y_GAP - size.height / 2;
 
     const layoutNode: LayoutNode = {
@@ -367,7 +381,11 @@ export function cullLayout(
   const edgeIds: string[] = [];
   for (const edge of layout.edges) {
     // 只要有一端在视口内就画：否则拖动时会出现「节点在但线断了」的跳变
-    if (visibleIds.has(edge.fromId) || visibleIds.has(edge.toId) || rectsIntersect(edge.box, world)) {
+    if (
+      visibleIds.has(edge.fromId) ||
+      visibleIds.has(edge.toId) ||
+      rectsIntersect(edge.box, world)
+    ) {
       edges.push(edge);
       edgeIds.push(edge.id);
     }

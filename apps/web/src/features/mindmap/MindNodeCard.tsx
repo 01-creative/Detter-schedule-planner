@@ -7,6 +7,7 @@ import {
   NODE_PAD_X,
   NODE_PAD_Y,
   estimateNodeSize,
+  leadingWidthForKind,
   type LayoutNode,
 } from "./layout";
 
@@ -103,7 +104,14 @@ function MindNodeCardInner({
   const Icon = KIND_ICON[node.kind];
   const done = taskDone === true;
   const editWidth = editing
-    ? Math.max(width, estimateNodeSize(draft, { isRoot, chip: Boolean(refTitle) }).width)
+    ? Math.max(
+        width,
+        estimateNodeSize(draft, {
+          isRoot,
+          chip: Boolean(refTitle),
+          leading: leadingWidthForKind(node.kind),
+        }).width,
+      )
     : width;
   const accent = node.color ?? undefined;
 
@@ -179,7 +187,10 @@ function MindNodeCardInner({
             {done ? (
               <CircleCheck className="size-4" aria-hidden="true" />
             ) : (
-              <span className="size-3 rounded-full border border-border-strong" aria-hidden="true" />
+              <span
+                className="size-3 rounded-full border border-border-strong"
+                aria-hidden="true"
+              />
             )}
           </button>
         )}
