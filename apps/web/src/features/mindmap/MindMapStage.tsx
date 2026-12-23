@@ -20,7 +20,7 @@ import {
   type Camera,
   type ViewportSize,
 } from "./camera";
-import { cullLayout, edgePath, layoutMindMap, type LayoutNode } from "./layout";
+import { cullLayout, edgePath, layoutMindMap, type LayoutNode, type MindLayout } from "./layout";
 import {
   findNodeAt,
   midpoint,
@@ -107,13 +107,97 @@ async function mindmapNodesSignature(mapId: string): Promise<string> {
 }
 
 /**
+ * 把「侧翻」从只改锚点扩展到整棵子树。
+ *
+ * 页面上的 side 是向下继承的：只改锚点的 side，子节点虽然理论上继承，但它们还带着
+ * 旧侧的软偏移（以及迁移前的 pinned 绝对坐标），画面会断线或只翻一级。这里用
+ * 「锚点最终落点」反推锚点偏移，再让所有后代继承新侧、统一使用同一偏移；子树内的
+ * 手动偏移会被这次翻侧重整（翻侧本来就是要整支换边）。locked 节点及其子树保持不动。
+ */
+function expandSideFlips(
+  layout: MindLayout,
+  moves: readonly NodeMove[],
+  sideOverrides: ReadonlyMap<string, 1 | -1>,
+): NodeMove[] {
+  const moveById = new Map<string, NodeMove>(moves.map((move) => [move.id, move]));
+
+  for (const [anchorId, side] of sideOverrides) {
+    const anchorMove = moveById.get(anchorId);
+    const anchorLayout = layout.byId.get(anchorId);
+    if (!anchorMove || !anchorLayout) continue;
+    if (anchorLayout.locked) {
+      moveById.set(anchorId, { ...anchorMove, side });
+      continue;
+    }
+
+    const subtree = subtreeIds(layout.tree, anchorId);
+    const subtreeSet = new Set(subtree);
+    const skipped = new Set<string>();
+    const skipSubtree = (startId: string): void => {
+      const stack = [startId];
+      while (stack.length > 0) {
+        const currentId = stack.pop() as string;
+        if (skipped.has(currentId)) continue;
+        skipped.add(currentId);
+        for (const childId of layout.tree.childrenOf.get(currentId) ?? []) {
+          stack.push(childId);
+        }
+      }
+    };
+    for (const id of subtree) {
+      if (layout.tree.byId.get(id)?.locked) skipSubtree(id);
+    }
+
+    // 先应用这次拖动里的结构变化（重挂 / sortIndex / side），再清掉子树后代的显式 side。
+    const structural = new Map(moves.map((move) => [move.id, move]));
+    const modified = layout.nodes.map((layoutNode) => {
+      const move = structural.get(layoutNode.id);
+      let node = layoutNode.node;
+      if (move) {
+        node = {
+          ...node,
+          ...(move.side !== undefined ? { side: move.side } : {}),
+          ...(move.parentId !== undefined ? { parentId: move.parentId } : {}),
+          ...(move.sortIndex !== undefined ? { sortIndex: move.sortIndex } : {}),
+        };
+      }
+      if (!subtreeSet.has(layoutNode.id) || skipped.has(layoutNode.id)) return node;
+      if (layoutNode.id === anchorId) return { ...node, side };
+      return { ...node, side: null };
+    });
+    const flipLayout = layoutMindMap(modified, { structuralOnly: true });
+    const anchorBase = flipLayout.byId.get(anchorId);
+    if (!anchorBase) continue;
+    const offsetX = anchorMove.x - anchorBase.baseX;
+    const offsetY = anchorMove.y - anchorBase.baseY;
+    moveById.set(anchorId, { ...anchorMove, side });
+
+    for (const id of subtree) {
+      if (id === anchorId || skipped.has(id)) continue;
+      const node = layout.tree.byId.get(id);
+      const baseNode = flipLayout.byId.get(id);
+      if (!node || !baseNode || node.locked) continue;
+      moveById.set(id, {
+        id,
+        x: baseNode.baseX + offsetX,
+        y: baseNode.baseY + offsetY,
+        pinned: false,
+        side: null,
+      });
+    }
+  }
+
+  return [...moveById.values()];
+}
+
+/**
  * 画布层。
  *
  * 交互全部在这里收口，节点卡片只负责「长什么样」：
  *
  * | 操作 | 语义 |
  * | ---- | ---- |
- * | 左键拖节点 | 只动这个节点；子节点原地不动；只写软偏移，不固定 |
+ * | 左键拖节点 | 只动这个节点；子节点原地不动；只写软偏移，不固定；跨过父节点中轴时整支递归换边 |
  * | Shift + 拖节点 | 整棵子树一起平移，相对位置不变（与「以前拖没拖过」无关） |
  * | 左键拖背景 | 框选；Shift 加选；点空白取消选择 |
  * | 拖已多选的任一节点 | 整组（各选中节点的子树并集）一起平移 |
@@ -581,12 +665,13 @@ export function MindMapStage({
           const expand = target?.collapsed
             ? patchNode(target, { collapsed: false })
             : Promise.resolve();
+          const finalMoves =
+            currentLayoutNode && side !== currentLayoutNode.side
+              ? expandSideFlips(layout, moves, new Map([[drag.id, side]]))
+              : moves;
           void expand
-            .then(() => moveNodes(mapRef.current.id, moves))
-            .then(async () => {
-              if (currentLayoutNode && side !== currentLayoutNode.side) {
-                await alignChildrenToParent(mapRef.current.id, drag.id);
-              }
+            .then(() => moveNodes(mapRef.current.id, finalMoves))
+            .then(() => {
               toast({
                 title: "已挂到新节点下",
                 description: target?.text ? `父节点：${target.text}` : undefined,
@@ -619,7 +704,7 @@ export function MindMapStage({
 
       const moveById = new Map(moves.map((move) => [move.id, move]));
       // 拖动跨过父节点的中轴 → 翻转这一支的左右侧，子节点自动跟着换边
-      const flippedIds = new Set<string>();
+      const sideOverrides = new Map<string, 1 | -1>();
       const withSide = moves.map((move) => {
         const current = layout.byId.get(move.id);
         if (!current?.parentId || moveById.has(current.parentId)) return move;
@@ -633,17 +718,13 @@ export function MindMapStage({
         if (Math.abs(finalCenterX - parentCenterX) < 1) return move;
         const desired: 1 | -1 = finalCenterX < parentCenterX ? -1 : 1;
         if (desired === current.side) return move;
-        flippedIds.add(move.id);
+        sideOverrides.set(move.id, desired);
         return { ...move, side: desired };
       });
-      void moveNodes(mapRef.current.id, withSide)
-        .then(async () => {
-          // 只改 side 还不够：子节点原来的软偏移是按旧侧算的，必须重新对齐到新侧
-          for (const id of flippedIds) {
-            await alignChildrenToParent(mapRef.current.id, id);
-          }
-        })
-        .catch(() => toast({ title: "保存位置失败，请重试", tone: "danger" }));
+      const finalMoves = expandSideFlips(layout, withSide, sideOverrides);
+      void moveNodes(mapRef.current.id, finalMoves).catch(() =>
+        toast({ title: "保存位置失败，请重试", tone: "danger" }),
+      );
     },
     [layout, restoreCard, syncDragEdges, toast],
   );

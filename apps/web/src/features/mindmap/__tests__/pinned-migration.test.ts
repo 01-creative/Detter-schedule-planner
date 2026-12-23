@@ -96,7 +96,7 @@ describe("位置模型迁移（pinned → 软偏移）", () => {
     expect(written[0]!.locked).toBe(false);
   });
 
-  it("版本已是最新时跳过", async () => {
+  it("版本已是最新且没有旧 pinned 节点时跳过", async () => {
     let loaded = false;
     const result = await runPinnedMigration({
       readVersion: async () => PINNED_VERSION,
@@ -108,7 +108,60 @@ describe("位置模型迁移（pinned → 软偏移）", () => {
       writeVersion: async () => undefined,
     });
     expect(result).toEqual({ skipped: true, migrated: 0 });
-    expect(loaded).toBe(false);
+    expect(loaded).toBe(true);
+  });
+
+  it("旧 pinned 父子节点整支递归对齐：子节点继承新侧并统一使用父偏移", async () => {
+    const root = makeNode({ id: "root", parentId: null, sortIndex: 0 });
+    const parent = makeNode({
+      id: "parent",
+      parentId: "root",
+      sortIndex: 0,
+      x: 500,
+      y: 100,
+      pinned: true,
+      side: -1,
+    });
+    const child = makeNode({
+      id: "child",
+      parentId: "parent",
+      sortIndex: 0,
+      x: 700,
+      y: 20,
+      pinned: true,
+    });
+    const grandchild = makeNode({
+      id: "grandchild",
+      parentId: "child",
+      sortIndex: 0,
+      offsetX: 999,
+      offsetY: 999,
+    });
+    const written = new Map<string, MindNode>();
+
+    await runPinnedMigration({
+      readVersion: async () => null,
+      loadAliveNodes: async () => [root, parent, child, grandchild],
+      writeNode: async (node) => {
+        written.set(node.id, node);
+      },
+      writeVersion: async () => undefined,
+    });
+
+    const migratedParent = written.get("parent")!;
+    expect(migratedParent).toMatchObject({ pinned: false, side: -1 });
+    expect(written.get("child")).toMatchObject({
+      pinned: false,
+      side: null,
+      offsetX: migratedParent.offsetX,
+      offsetY: migratedParent.offsetY,
+    });
+    expect(written.get("grandchild")).toMatchObject({
+      pinned: false,
+      side: null,
+      offsetX: migratedParent.offsetX,
+      offsetY: migratedParent.offsetY,
+    });
   });
 
   it("折叠分支按各自当前折叠状态换算基准：可见节点不漂移，隐藏节点展开后也不漂移", async () => {
