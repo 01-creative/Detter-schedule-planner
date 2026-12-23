@@ -253,6 +253,7 @@ export const MCP_TOOLS = [
   "update_task",
   "complete_task",
   "delete_task",
+  "apply_day_visibility",
   "list_goals",
   "create_goal",
   "update_goal",

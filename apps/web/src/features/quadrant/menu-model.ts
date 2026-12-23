@@ -1,6 +1,6 @@
 import { QUADRANT_META, QUADRANT_ORDER } from "@detter/shared";
 import type { Goal, Quadrant, Task } from "@detter/shared";
-import { planeVisibilityAction } from "@/features/goals/work-items";
+import { hasPlaneWindow, planeVisibilityAction } from "@/features/goals/work-items";
 
 /**
  * 右键菜单的「模型」。
@@ -79,6 +79,16 @@ export function buildTaskContextMenu({
         },
       ]
     : [];
+  const hasDate =
+    typeof task.startAt === "number" ||
+    typeof task.dueAt === "number" ||
+    (typeof task.rrule === "string" && task.rrule.length > 0);
+  const planeWindowItems: MenuEntry[] = [
+    ...(hasDate ? [{ type: "item" as const, key: "plane-day-show", label: "当天显示" }] : []),
+    ...(hasPlaneWindow(task)
+      ? [{ type: "item" as const, key: "plane-window-clear", label: "清除显示时间" }]
+      : []),
+  ];
 
   return [
     { type: "item", key: "new", label: "新建任务" },
@@ -90,6 +100,7 @@ export function buildTaskContextMenu({
       shortcut: "Space",
     },
     ...planeVisibilityItems,
+    ...planeWindowItems,
     {
       type: "submenu",
       key: "move",

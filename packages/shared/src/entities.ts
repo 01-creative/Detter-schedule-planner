@@ -77,6 +77,26 @@ export const POMODORO_KINDS = ["focus", "short_break", "long_break"] as const;
 export const PomodoroKindSchema = z.enum(POMODORO_KINDS);
 export type PomodoroKind = z.infer<typeof PomodoroKindSchema>;
 
+/**
+ * 四象限平面显示时间（相对日期规则）。
+ *
+ * anchor 是时间锚点，offsetDays 是相对锚点当天的天数：
+ * - 显示规则：offsetDays=0 表示锚点当天 00:00 开始显示，-1 表示提前一天；
+ * - 隐藏规则：offsetDays=0 表示锚点当天结束后隐藏，1 表示延后一天结束。
+ *
+ * `occurrence` 用于「日程当天显示」：普通任务取 startAt ?? dueAt ?? createdAt，
+ * 重复任务按每一次发生（rrule）分别计算，默认形成「当天显示、当天结束后隐藏」的窗口。
+ */
+export const PLANE_RULE_ANCHORS = ["start", "due", "created", "completed", "occurrence"] as const;
+export const PlaneRuleAnchorSchema = z.enum(PLANE_RULE_ANCHORS);
+export type PlaneRuleAnchor = z.infer<typeof PlaneRuleAnchorSchema>;
+
+export const PlaneVisibilityRuleSchema = z.object({
+  anchor: PlaneRuleAnchorSchema,
+  offsetDays: z.number().int().min(-3650).max(3650),
+});
+export type PlaneVisibilityRule = z.infer<typeof PlaneVisibilityRuleSchema>;
+
 export const MIND_NODE_KINDS = ["idea", "goal", "task", "kr", "note"] as const;
 export const MindNodeKindSchema = z.enum(MIND_NODE_KINDS);
 export type MindNodeKind = z.infer<typeof MindNodeKindSchema>;
@@ -219,6 +239,18 @@ export const TaskSchema = z.object({
    * 只在任务被手动隐藏时置 true，自动隐藏不写这个字段。
    */
   planeHidden: z.boolean().default(false),
+  /**
+   * 四象限显示窗口（绝对时间，毫秒；null 表示不限制）。
+   *
+   * planeShowFrom：早于该时刻不显示；planeHideAt：到达该时刻后不显示。
+   * 与相对规则同时存在时，显示取较晚者、隐藏取较早者（两个条件都满足才显示）。
+   */
+  planeShowFrom: z.number().int().nullable().default(null),
+  /** 相对显示规则；anchor=occurrence 时按日程发生日计算。 */
+  planeShowRule: PlaneVisibilityRuleSchema.nullable().default(null),
+  planeHideAt: z.number().int().nullable().default(null),
+  /** 相对隐藏规则；anchor=occurrence 时按日程发生日计算。 */
+  planeHideRule: PlaneVisibilityRuleSchema.nullable().default(null),
   sortIndex: z.number().default(0),
 });
 export type Task = z.infer<typeof TaskSchema>;

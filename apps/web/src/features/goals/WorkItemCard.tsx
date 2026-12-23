@@ -7,7 +7,7 @@ import { resolveTaskColor } from "@/lib/task-color";
 import { taskNumber } from "@/lib/task-label";
 import { quadrantFromPosition, resolveTaskPoint } from "@/features/quadrant/geometry";
 import { GOAL_COLORS } from "./goal-visuals";
-import { axisReadout, isHiddenFromPlane, isOverdue, planeVisibilityAction } from "./work-items";
+import { axisReadout, getPlaneVisibility, isOverdue, planeVisibilityAction } from "./work-items";
 
 /**
  * 右栏的一张「工作项」卡。
@@ -64,9 +64,19 @@ export function WorkItemCard({
   const due = typeof task.dueAt === "number" ? task.dueAt : null;
   const overdue = isOverdue(task);
   const now = nowProp ?? Date.now();
-  const hiddenFromPlane = isHiddenFromPlane(task, now);
+  const visibility = getPlaneVisibility(task, now);
+  const hiddenFromPlane = visibility.hidden;
   const planeVisibility = planeVisibilityAction(task, now);
-  const planeHiddenBadge = task.planeHidden ? "已从平面隐藏" : "已自动隐藏";
+  const planeHiddenBadge =
+    visibility.reason === "manual"
+      ? "已从平面隐藏"
+      : visibility.reason === "done-ttl"
+        ? "已自动隐藏"
+        : visibility.reason === "before-show"
+          ? "未到显示时间"
+          : visibility.reason === "after-hide"
+            ? "已过隐藏时间"
+            : "已从平面隐藏";
 
   return (
     <li

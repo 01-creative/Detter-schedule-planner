@@ -7,6 +7,7 @@ import {
   INBOX_STATUSES,
   MIND_NODE_KINDS,
   OKR_PERIODS,
+  PLANE_RULE_ANCHORS,
   TASK_KINDS,
   TASK_STATUSES,
   courseWeekNo,
@@ -259,6 +260,33 @@ function requireRecordArg(args: JsonObject, key: string): JsonObject {
   return value as JsonObject;
 }
 
+/** 解析四象限显示时间规则（相对日期）；null 表示清空。 */
+function optionalPlaneRuleArg(
+  args: JsonObject,
+  key: string,
+): { anchor: (typeof PLANE_RULE_ANCHORS)[number]; offsetDays: number } | null | undefined {
+  if (!hasArg(args, key)) return undefined;
+  const value = args[key];
+  if (value === null) return null;
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw invalidParams(`参数 ${key} 必须是对象或 null`);
+  }
+  const record = value as JsonObject;
+  const anchor = record.anchor;
+  if (typeof anchor !== "string" || !PLANE_RULE_ANCHORS.includes(anchor as never)) {
+    throw invalidParams(`参数 ${key}.anchor 取值必须是：${PLANE_RULE_ANCHORS.join(" / ")}`);
+  }
+  const offsetDays = record.offsetDays;
+  if (typeof offsetDays !== "number" || !Number.isFinite(offsetDays)) {
+    throw invalidParams(`参数 ${key}.offsetDays 必须是整数`);
+  }
+  const parsed = Math.trunc(offsetDays);
+  if (parsed < -3650 || parsed > 3650) {
+    throw invalidParams(`参数 ${key}.offsetDays 取值范围 -3650..3650`);
+  }
+  return { anchor: anchor as (typeof PLANE_RULE_ANCHORS)[number], offsetDays: parsed };
+}
+
 function asRecordId(payload: unknown): string | null {
   if (typeof payload !== "object" || payload === null) return null;
   const id = (payload as JsonObject).id;
@@ -409,6 +437,14 @@ async function handleCreateTask(ctx: McpCallContext, args: JsonObject): Promise<
   if (estimateMin !== undefined) input.estimateMin = estimateMin;
   const allDay = optionalBooleanArg(args, "allDay");
   if (allDay !== undefined) input.allDay = allDay;
+  for (const key of ["planeShowFrom", "planeHideAt"] as const) {
+    const value = optionalNumberArg(args, key);
+    if (value !== undefined) input[key] = value;
+  }
+  for (const key of ["planeShowRule", "planeHideRule"] as const) {
+    const value = optionalPlaneRuleArg(args, key);
+    if (value !== undefined) input[key] = value;
+  }
 
   const result = await runCommand(commandContext(ctx), "task.create", input);
   const task = findRow(result, "task")?.payload;
@@ -447,6 +483,14 @@ async function handleUpdateTask(ctx: McpCallContext, args: JsonObject): Promise<
   if (estimateMin !== undefined) patch.estimateMin = estimateMin;
   const pinned = optionalBooleanArg(args, "pinned");
   if (pinned !== undefined) patch.pinned = pinned;
+  for (const key of ["planeShowFrom", "planeHideAt"] as const) {
+    const value = optionalNumberArg(args, key);
+    if (value !== undefined) patch[key] = value;
+  }
+  for (const key of ["planeShowRule", "planeHideRule"] as const) {
+    const value = optionalPlaneRuleArg(args, key);
+    if (value !== undefined) patch[key] = value;
+  }
 
   if (Object.keys(patch).length === 0) {
     throw invalidParams("update_task 至少要提供一个要修改的字段");
@@ -475,6 +519,82 @@ async function handleDeleteTask(ctx: McpCallContext, args: JsonObject): Promise<
   return {
     data: { id, deletedAt: task?.deletedAt ?? ctx.now },
     audit: { entity: "task", entityId: id },
+  };
+}
+
+async function listAllTasks(ctx: McpCallContext): Promise<JsonObject[]> {
+  const items: JsonObject[] = [];
+  let cursor: string | null | undefined;
+  for (let page = 0; page < 20; page += 1) {
+    const result = await listPayloads(ctx.db, "task", ctx.userId, { limit: 500, cursor });
+    items.push(...(result.items as JsonObject[]));
+    cursor = result.nextCursor;
+    if (!cursor) break;
+  }
+  return items;
+}
+
+function hasPlaneWindowFields(task: JsonObject): boolean {
+  return (
+    task.planeShowFrom != null ||
+    task.planeShowRule != null ||
+    task.planeHideAt != null ||
+    task.planeHideRule != null
+  );
+}
+
+/**
+ * 与页面「日程当天显示」一致：未完成、有开始时间且没有截止时间的日程点（含重复日程）
+ * 且尚未配置显示时间的，设为「当天 00:00 显示、当天结束后隐藏」；已有自定义设置的跳过。
+ */
+async function handleApplyDayVisibility(
+  ctx: McpCallContext,
+  args: JsonObject,
+): Promise<ToolOutcome> {
+  const dryRun = optionalBooleanArg(args, "dryRun") ?? false;
+  const tasks = await listAllTasks(ctx);
+  const candidates = tasks.filter(
+    (task) =>
+      task.status !== "done" &&
+      task.status !== "dropped" &&
+      typeof task.startAt === "number" &&
+      task.dueAt == null &&
+      !hasPlaneWindowFields(task),
+  );
+  if (dryRun) {
+    return {
+      data: {
+        dryRun: true,
+        updated: 0,
+        count: candidates.length,
+        tasks: candidates.map((task) => ({
+          id: String(task.id ?? ""),
+          seq: Number(task.seq ?? 0),
+          title: String(task.title ?? ""),
+        })),
+      },
+    };
+  }
+  const updated: Array<{ id: string; seq: number; title: string }> = [];
+  for (const task of candidates) {
+    const id = typeof task.id === "string" ? task.id : "";
+    if (!id) continue;
+    await runCommand(commandContext(ctx), "task.update", {
+      id,
+      planeShowFrom: null,
+      planeShowRule: { anchor: "occurrence", offsetDays: 0 },
+      planeHideAt: null,
+      planeHideRule: { anchor: "occurrence", offsetDays: 0 },
+    });
+    updated.push({
+      id,
+      seq: Number(task.seq ?? 0),
+      title: String(task.title ?? ""),
+    });
+  }
+  return {
+    data: { dryRun: false, updated: updated.length, count: updated.length, tasks: updated },
+    audit: { entity: "task", entityId: null, extra: { updated: updated.length } },
   };
 }
 
@@ -1926,6 +2046,26 @@ const oneOf = (values: readonly string[], description: string): Record<string, u
   enum: [...values],
   description,
 });
+const planeRuleProp = (description: string): Record<string, unknown> => ({
+  type: ["object", "null"],
+  description,
+  properties: {
+    anchor: {
+      type: "string",
+      enum: [...PLANE_RULE_ANCHORS],
+      description:
+        "锚点：start=开始时间，due=截止时间，created=创建时间，completed=完成时间，occurrence=日程当天（重复按每次）",
+    },
+    offsetDays: {
+      type: "integer",
+      minimum: -3650,
+      maximum: 3650,
+      description: "相对锚点当天的天数；负=提前，正=延后",
+    },
+  },
+  required: ["anchor", "offsetDays"],
+  additionalProperties: false,
+});
 
 const ID_DESC = "实体 ID（uuidv7 字符串）；任务也可以直接传人类可读编号，如 T-12";
 const QUADRANT_DESC = "四象限：1=重要且紧急，2=重要不紧急，3=紧急不重要，4=不重要不紧急";
@@ -1970,6 +2110,10 @@ export const MCP_TOOL_DEFS: McpToolDef[] = [
         estimateMin: int("预计耗时（分钟）", 0, 100_000),
         allDay: bool("是否全天"),
         location: str("地点"),
+        planeShowFrom: num("四象限显示起点（毫秒时间戳）；null 表示不限制"),
+        planeShowRule: planeRuleProp("四象限相对显示规则；null 表示不限制"),
+        planeHideAt: num("四象限隐藏起点（毫秒时间戳）；null 表示不限制"),
+        planeHideRule: planeRuleProp("四象限相对隐藏规则；null 表示不限制"),
       },
       ["title"],
     ),
@@ -1977,7 +2121,7 @@ export const MCP_TOOL_DEFS: McpToolDef[] = [
   },
   {
     name: "update_task",
-    description: `修改任务。只传要改的字段。${TIME_NOTE}。status=done 时会自动写完成时间。`,
+    description: `修改任务。只传要改的字段。${TIME_NOTE}。status=done 时会自动写完成时间。可用 planeShowFrom/planeShowRule/planeHideAt/planeHideRule 设置四象限显示时间；occurrence 锚点表示「日程当天」，重复日程按每次发生计算。`,
     write: true,
     inputSchema: schema(
       {
@@ -1993,6 +2137,10 @@ export const MCP_TOOL_DEFS: McpToolDef[] = [
         notes: str("备注（整体替换）"),
         estimateMin: int("预计耗时（分钟）", 0, 100_000),
         pinned: bool("是否置顶"),
+        planeShowFrom: num("四象限显示起点（毫秒时间戳），null 清空"),
+        planeShowRule: planeRuleProp("四象限相对显示规则，null 清空"),
+        planeHideAt: num("四象限隐藏起点（毫秒时间戳），null 清空"),
+        planeHideRule: planeRuleProp("四象限相对隐藏规则，null 清空"),
       },
       ["id"],
     ),
@@ -2011,6 +2159,16 @@ export const MCP_TOOL_DEFS: McpToolDef[] = [
     write: true,
     inputSchema: schema({ id: str(ID_DESC) }, ["id"]),
     run: handleDeleteTask,
+  },
+  {
+    name: "apply_day_visibility",
+    description:
+      "把所有未完成、有开始时间且没有截止时间的日程点的四象限显示时间设为「当天 00:00 显示、当天结束后隐藏」；重复日程按每次发生计算。已有自定义显示时间的日程会跳过。与页面上的「日程当天显示」一致。",
+    write: true,
+    inputSchema: schema({
+      dryRun: bool("只统计将影响的日程，不写入；默认 false"),
+    }),
+    run: handleApplyDayVisibility,
   },
   {
     name: "list_goals",

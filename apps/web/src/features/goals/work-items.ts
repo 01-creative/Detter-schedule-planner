@@ -1,4 +1,11 @@
-import type { Task } from "@detter/shared";
+import { DAY, addDays, startOfDay } from "@detter/shared";
+import type { PlaneVisibilityRule, Task } from "@detter/shared";
+import { RRule } from "rrule";
+import {
+  fromFloatingDate,
+  parseRRuleOptions,
+  toFloatingDate,
+} from "@/features/calendar/recurrence";
 
 /**
  * 右栏「工作项」列表的纯规则：排序与读数列。
@@ -38,26 +45,278 @@ export function finishedAtOf(
   return null;
 }
 
-/** 平面可见性相关的任务字段（planeHidden 可缺省，老对象也安全） */
+/** 平面可见性相关的任务字段（新增字段可缺省，老对象也安全） */
 type PlaneVisibilityFields = Pick<Task, "status" | "completedAt" | "updatedAt"> & {
   planeHidden?: boolean | null;
+  planeShowFrom?: number | null;
+  planeShowRule?: PlaneVisibilityRule | null;
+  planeHideAt?: number | null;
+  planeHideRule?: PlaneVisibilityRule | null;
+  startAt?: number | null;
+  dueAt?: number | null;
+  createdAt?: number;
+  rrule?: string | null;
 };
 
+export type PlaneHideReason = "manual" | "done-ttl" | "before-show" | "after-hide";
+
+export interface PlaneVisibilityState {
+  hidden: boolean;
+  reason: PlaneHideReason | null;
+  /** 当前（或最近/下一次）窗口的显示起点与隐藏起点；没有限制时为 null */
+  showAt: number | null;
+  hideAt: number | null;
+  /** 是否配置了显示时间（任意一个字段非空） */
+  scheduled: boolean;
+}
+
+function asTimestamp(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+/** 是否配置了平面显示窗口（绝对时间或相对规则任意一个）。 */
+export function hasPlaneWindow(task: PlaneVisibilityFields): boolean {
+  return (
+    asTimestamp(task.planeShowFrom) !== null ||
+    task.planeShowRule != null ||
+    asTimestamp(task.planeHideAt) !== null ||
+    task.planeHideRule != null
+  );
+}
+
+function anchorAt(
+  task: PlaneVisibilityFields,
+  anchor: PlaneVisibilityRule["anchor"],
+): number | null {
+  switch (anchor) {
+    case "start":
+      return asTimestamp(task.startAt);
+    case "due":
+      return asTimestamp(task.dueAt);
+    case "created":
+      return asTimestamp(task.createdAt);
+    case "completed": {
+      const completed = asTimestamp(task.completedAt);
+      if (completed !== null) return completed;
+      return isFinished(task) ? asTimestamp(task.updatedAt) : null;
+    }
+    case "occurrence":
+      return asTimestamp(task.startAt) ?? asTimestamp(task.dueAt) ?? asTimestamp(task.createdAt);
+  }
+}
+
+function ruleThreshold(
+  task: PlaneVisibilityFields,
+  rule: PlaneVisibilityRule,
+  mode: "show" | "hide",
+): number | null {
+  if (rule.anchor === "occurrence") return null;
+  const anchor = anchorAt(task, rule.anchor);
+  if (anchor === null) return null;
+  // 隐藏按「锚点当天结束后」算：offsetDays=0 → 次日 00:00；负数/正数同样按整天平移。
+  if (mode === "show") return addDays(startOfDay(anchor), rule.offsetDays);
+  return startOfDay(addDays(startOfDay(anchor), rule.offsetDays + 1));
+}
+
+function fixedWindow(task: PlaneVisibilityFields): {
+  showAt: number | null;
+  hideAt: number | null;
+} {
+  const shows: number[] = [];
+  const hides: number[] = [];
+  const showFrom = asTimestamp(task.planeShowFrom);
+  if (showFrom !== null) shows.push(showFrom);
+  if (task.planeShowRule) {
+    const threshold = ruleThreshold(task, task.planeShowRule, "show");
+    if (threshold !== null) shows.push(threshold);
+  }
+  const hideAt = asTimestamp(task.planeHideAt);
+  if (hideAt !== null) hides.push(hideAt);
+  if (task.planeHideRule) {
+    const threshold = ruleThreshold(task, task.planeHideRule, "hide");
+    if (threshold !== null) hides.push(threshold);
+  }
+  return {
+    showAt: shows.length > 0 ? Math.max(...shows) : null,
+    hideAt: hides.length > 0 ? Math.min(...hides) : null,
+  };
+}
+
 /**
- * 是否应该从四象限平面隐藏。
- *
- * 用户第二轮：「已经完成的节点可以手动提前隐藏。」
- * 只有「已完成」才可能隐藏（已放弃的点保留在原位淡显，未完成永远强制显示）：
- * - 手动隐藏：`planeHidden === true`（完成不到 24h 也能立刻从平面消失，右栏仍保留）；
- * - 自动隐藏：完成满 24h（`DONE_PLANE_TTL_MS`）；
- * 两者满足其一即隐藏。未完成的任务即使残留 `planeHidden=true` 也强制显示。
+ * 单次日程窗口：`occurrence` 锚点默认形成「当天 00:00 显示、当天结束后隐藏」。
+ * 只有某一侧完全没有显式约束时才补默认值，避免盖掉绝对时间或其它锚点的规则。
  */
+function occurrenceWindow(
+  task: PlaneVisibilityFields,
+  occurrenceStart: number,
+): { showAt: number | null; hideAt: number | null } {
+  const shows: number[] = [];
+  const hides: number[] = [];
+  const showFrom = asTimestamp(task.planeShowFrom);
+  if (showFrom !== null) shows.push(showFrom);
+  const hideAt = asTimestamp(task.planeHideAt);
+  if (hideAt !== null) hides.push(hideAt);
+
+  const showRule = task.planeShowRule ?? null;
+  const hideRule = task.planeHideRule ?? null;
+  if (showRule) {
+    if (showRule.anchor === "occurrence") {
+      shows.push(addDays(startOfDay(occurrenceStart), showRule.offsetDays));
+    } else {
+      const threshold = ruleThreshold(task, showRule, "show");
+      if (threshold !== null) shows.push(threshold);
+    }
+  }
+  if (hideRule) {
+    if (hideRule.anchor === "occurrence") {
+      hides.push(startOfDay(addDays(startOfDay(occurrenceStart), hideRule.offsetDays + 1)));
+    } else {
+      const threshold = ruleThreshold(task, hideRule, "hide");
+      if (threshold !== null) hides.push(threshold);
+    }
+  }
+  if (shows.length === 0 && hideRule?.anchor === "occurrence") {
+    shows.push(startOfDay(occurrenceStart));
+  }
+  if (hides.length === 0 && showRule?.anchor === "occurrence") {
+    hides.push(startOfDay(addDays(startOfDay(occurrenceStart), 1)));
+  }
+  return {
+    showAt: shows.length > 0 ? Math.max(...shows) : null,
+    hideAt: hides.length > 0 ? Math.min(...hides) : null,
+  };
+}
+
+function usesOccurrenceAnchor(task: PlaneVisibilityFields): boolean {
+  return task.planeShowRule?.anchor === "occurrence" || task.planeHideRule?.anchor === "occurrence";
+}
+
+/** 取 now 附近的重复日程实例；span 由偏移天数决定，避免偏移很大时漏掉窗口。 */
+function recurringOccurrences(task: PlaneVisibilityFields, now: number): number[] {
+  if (!task.rrule || typeof task.startAt !== "number") return [];
+  const options = parseRRuleOptions(task.rrule);
+  if (!options) return [];
+  try {
+    const rule = new RRule({ ...options, dtstart: toFloatingDate(task.startAt) });
+    const maxOffset = Math.max(
+      Math.abs(task.planeShowRule?.offsetDays ?? 0),
+      Math.abs(task.planeHideRule?.offsetDays ?? 0),
+      1,
+    );
+    const span = (maxOffset + 2) * DAY;
+    const set = new Set<number>(
+      rule
+        .between(toFloatingDate(now - span), toFloatingDate(now + span), true)
+        .slice(0, 400)
+        .map(fromFloatingDate),
+    );
+    const previous = rule.before(toFloatingDate(now), true);
+    const next = rule.after(toFloatingDate(now), true);
+    if (previous) set.add(fromFloatingDate(previous));
+    if (next) set.add(fromFloatingDate(next));
+    return [...set].sort((left, right) => left - right);
+  } catch {
+    return [];
+  }
+}
+
+function finishWindow(
+  now: number,
+  showAt: number | null,
+  hideAt: number | null,
+  scheduled: boolean,
+): PlaneVisibilityState {
+  if (showAt !== null && now < showAt) {
+    return { hidden: true, reason: "before-show", showAt, hideAt, scheduled };
+  }
+  if (hideAt !== null && now >= hideAt) {
+    return { hidden: true, reason: "after-hide", showAt, hideAt, scheduled };
+  }
+  return { hidden: false, reason: null, showAt, hideAt, scheduled };
+}
+
+/**
+ * 四象限平面可见性：
+ * - 已完成：手动隐藏（planeHidden）或完成满 24h 自动隐藏（与旧规则一致）；
+ * - 其它情况按显示窗口：未到 planeShowFrom / 相对显示时间，或已到 planeHideAt / 相对隐藏时间；
+ * - 重复日程的 `occurrence` 锚点按每一次发生计算，因此「当天显示」只在发生日出现。
+ * 未配置窗口的任务保持旧行为（未完成永远显示）。
+ */
+export function getPlaneVisibility(
+  task: PlaneVisibilityFields,
+  now: number = Date.now(),
+): PlaneVisibilityState {
+  const scheduled = hasPlaneWindow(task);
+  if (task.status === "done" && task.planeHidden === true) {
+    return { hidden: true, reason: "manual", showAt: null, hideAt: null, scheduled };
+  }
+  if (task.status === "done") {
+    const at = finishedAtOf(task);
+    if (at !== null && now - at >= DONE_PLANE_TTL_MS) {
+      return { hidden: true, reason: "done-ttl", showAt: null, hideAt: null, scheduled };
+    }
+  }
+  if (!scheduled) {
+    return { hidden: false, reason: null, showAt: null, hideAt: null, scheduled: false };
+  }
+
+  if (usesOccurrenceAnchor(task)) {
+    const occurrences =
+      task.rrule && typeof task.startAt === "number"
+        ? recurringOccurrences(task, now)
+        : [anchorAt(task, "occurrence")].filter((value): value is number => value !== null);
+    if (occurrences.length === 0) {
+      const { showAt, hideAt } = fixedWindow(task);
+      return finishWindow(now, showAt, hideAt, scheduled);
+    }
+    const windows = occurrences.map((occurrence) => ({
+      ...occurrenceWindow(task, occurrence),
+    }));
+    const current = windows.find(
+      (window) =>
+        (window.showAt === null || now >= window.showAt) &&
+        (window.hideAt === null || now < window.hideAt),
+    );
+    if (current) {
+      return {
+        hidden: false,
+        reason: null,
+        showAt: current.showAt,
+        hideAt: current.hideAt,
+        scheduled,
+      };
+    }
+    const upcoming = windows
+      .filter((window) => window.showAt !== null && now < window.showAt)
+      .sort((left, right) => (left.showAt as number) - (right.showAt as number))[0];
+    if (upcoming) {
+      return {
+        hidden: true,
+        reason: "before-show",
+        showAt: upcoming.showAt,
+        hideAt: upcoming.hideAt,
+        scheduled,
+      };
+    }
+    const expired = windows
+      .filter((window) => window.hideAt !== null && now >= window.hideAt)
+      .sort((left, right) => (right.hideAt as number) - (left.hideAt as number))[0];
+    return {
+      hidden: true,
+      reason: "after-hide",
+      showAt: expired?.showAt ?? null,
+      hideAt: expired?.hideAt ?? null,
+      scheduled,
+    };
+  }
+
+  const { showAt, hideAt } = fixedWindow(task);
+  return finishWindow(now, showAt, hideAt, scheduled);
+}
+
+/** 是否应该从四象限平面隐藏。 */
 export function isHiddenFromPlane(task: PlaneVisibilityFields, now: number = Date.now()): boolean {
-  if (task.status !== "done") return false;
-  if (task.planeHidden === true) return true;
-  const at = finishedAtOf(task);
-  if (at === null) return false;
-  return now - at >= DONE_PLANE_TTL_MS;
+  return getPlaneVisibility(task, now).hidden;
 }
 
 export type PlaneVisibilityAction = "hide" | "restore" | null;

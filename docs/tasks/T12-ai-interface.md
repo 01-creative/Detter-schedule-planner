@@ -7,7 +7,7 @@
 
 1. 在设置页管理 API Key（创建/吊销/看使用时间）。
 2. 所有实体都有对外的 REST v1（复用 T01 的 CRUD）。
-3. 一个可用的 MCP server（JSON-RPC over HTTP），暴露 MCP_TOOLS 中的全部工具（当前 36 个，含思维导图）。
+3. 一个可用的 MCP server（JSON-RPC over HTTP），暴露 MCP_TOOLS 中的全部工具（当前 37 个，含思维导图与显示时间）。
 4. 上下文包（Markdown / JSON）与导出（JSON / Markdown / ICS）。
 
 ## 1. 前置
@@ -61,7 +61,7 @@
 必须支持：
 
 - `initialize` → 返回 `protocolVersion: "2025-06-18"`、`capabilities: { tools: {} }`、`serverInfo`
-- `tools/list` → 全部工具（`MCP_TOOLS`，当前 36 个），每个带 `description` 与 `inputSchema`（JSON Schema）
+- `tools/list` → 全部工具（`MCP_TOOLS`，当前 37 个），每个带 `description` 与 `inputSchema`（JSON Schema）
 - `tools/call` → 执行；返回 `{ content: [{ type: "text", text: <json string> }], isError?: false }`
 - `ping`
 - 错误：`-32601` 方法不存在、`-32602` 参数错误、`-32000` 业务错误（message 人类可读，不含堆栈）

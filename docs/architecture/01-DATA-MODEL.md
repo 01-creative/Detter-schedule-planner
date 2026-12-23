@@ -130,13 +130,20 @@ velocityStopAt          中止时刻 ms | null；到点后停在计算出的终�
 - 服务端统一分配：REST 新建（`repo/crud.ts`）、同步新建（`sync/engine.ts`）、**命令层新建**（`commands/executor.ts`，覆盖 MCP `create_task`、`triage_inbox`、`add_assignment` 等）三条路径。
 - 客户端新建时 `seq = 0`，同步回包后补上；界面在 `seq > 0` 时显示 `T-N`。
 
-### 3.3.3 标签规范化与手动隐藏 `planeHidden`
+### 3.3.3 标签规范化、手动隐藏与显示时间
 
 - **标签 `tags`**：统一清洗规则在 `packages/shared/src/tags.ts` 的 `normalizeTagList`——去首尾空白、去前导 `#`、丢空标签、去重保序（保留 `C#` 这类内部 `#`）。`TaskSchema.tags` 在解析时做兜底，因此 UI（TagField / 捕获）、MCP、REST、同步任何入口写进来的 `#作业` 都落成 `作业`；TagField 的课程联想也会先剥掉前导 `#`，`#数学` 能正常匹配课程。MCP `search` 同时匹配标题、备注与标签（`#标签` / `标签` 均可）。
 - **`planeHidden`（boolean，默认 false）**：已完成任务手动提前从四象限隐藏。
-  - 平面可见条件：`status !== "done"` 或（未手动隐藏 且 完成未满 24h）；即 `isHiddenFromPlane = done && (planeHidden || finishedAt + 24h <= now)`。
+  - 已完成任务的平面可见条件：未手动隐藏且完成未满 24h；即 `done && (planeHidden || finishedAt + 24h <= now)` 时隐藏。
   - 右栏与详情不受影响，可在工作栏卡片或平面右键菜单「重新显示在平面」；超过 24h 的自动隐藏不可通过该开关恢复。
   - 任务由 done 改回其它状态时，`task.update` 自动把 `planeHidden` 清为 false（避免下次完成又凭空消失）。
+- **显示时间（`planeShowFrom` / `planeShowRule` / `planeHideAt` / `planeHideRule`）**：
+  - `planeShowFrom` / `planeHideAt` 是绝对毫秒时间戳，`null` 表示该侧不限制；早于显示起点或到达隐藏起点时点从平面隐藏（右栏与详情仍保留）。
+  - `planeShowRule` / `planeHideRule` 是相对规则 `{ anchor, offsetDays }`：`anchor` 为 `start` / `due` / `created` / `completed` / `occurrence`；`offsetDays` 为相对锚点当天的整数天数（负=提前，正=延后）。
+  - 显示规则按锚点当天 00:00 起算；隐藏规则按锚点当天结束（次日 00:00）起算。
+  - `occurrence` 表示日程当天：普通任务取 `startAt ?? dueAt ?? createdAt`，重复任务按 `rrule` 每次发生分别计算，默认形成「当天 00:00 显示、当天结束后隐藏」的窗口。
+  - 绝对时间与相对规则同时存在时：显示取较晚者、隐藏取较早者（两个条件都满足才显示）。
+  - 未配置显示时间的任务保持旧行为：未完成永远显示（不受 `planeHidden` 影响），已完成按 24h/手动规则隐藏。`task.create` / `task.update` / MCP `create_task` / `update_task` 都支持这些字段。
 
 ### 3.4 重复任务：一个系列 + 若干实例
 

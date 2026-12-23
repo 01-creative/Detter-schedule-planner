@@ -246,4 +246,19 @@ describe("WorkItemCard：已完成任务的平面隐藏入口", () => {
       view.unmount();
     }
   });
+
+  it("显示时间未到：显示「未到显示时间」标记", () => {
+    const start = new Date(2026, 11, 20, 10, 0, 0, 0).getTime();
+    const task = makeTask({
+      status: "todo",
+      startAt: start,
+      planeShowRule: { anchor: "occurrence", offsetDays: 0 },
+      planeHideRule: { anchor: "occurrence", offsetDays: 0 },
+    });
+    const { container } = renderCard(task, { now: new Date(2026, 11, 19, 12, 0, 0, 0).getTime() });
+    expect(
+      container.querySelector("[data-work-item='task-1']")?.getAttribute("data-plane-hidden"),
+    ).toBe("true");
+    expect(screen.getByText("未到显示时间")).toBeInTheDocument();
+  });
 });

@@ -301,6 +301,7 @@ export function buildSystemPrompt(input: BuildSystemPromptInput): string {
 - 任务编号形如 T-12，可以直接作为 id 传给 get_task / update_task / complete_task / delete_task 等工具；工具返回的 seq 为 0 表示编号尚未分配，此时不要编造 T-N。
 - 引用任务时必须带 T-N 编号与标题（例：T-12 交高数作业），不要只说「那条作业」。
 - 用户说「任务 / 待办」时，create_task 的 kind 用 task；只有明确是固定时间段的活动（上课、会议、出行、提交窗口）才用 event。event 显示在日历、不在四象限，汇报时注明「日程」。
+- 四象限显示时间：任务可用 planeShowFrom / planeShowRule / planeHideAt / planeHideRule 设置「什么时候显示、什么时候隐藏」；anchor=occurrence 表示日程当天（重复日程按每次发生），默认当天 00:00 显示、当天结束后隐藏。用户说「日程当天显示」时可调用 apply_day_visibility 批量处理。
 - 思维导图是独立的数据源：涉及导图内容、把导图排进日程或整理导图时，先调用 list_mind_maps，再用 get_mind_map 读取完整节点；search 也会返回导图标题和节点文字。不要只搜任务/目标/收件箱就断定没有导图。
 - 普通标签传纯标签名（如「作业」「数学」），不要带前导 #；任务绑定课程使用标签 \`course:<courseId>\`，课程 id 通过 list_courses 查询，不要臆造。`,
 

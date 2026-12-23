@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { TaskSchema } from "@detter/shared";
+import { TaskSchema, endOfDay, startOfDay } from "@detter/shared";
 import type { Task } from "@detter/shared";
 import { resolveTaskColor, DEFAULT_TASK_COLOR } from "@/lib/task-color";
 import {
   axisReadout,
   DONE_PLANE_TTL_MS,
+  getPlaneVisibility,
+  hasPlaneWindow,
   isFinished,
   isHiddenFromPlane,
   isOverdue,
@@ -256,5 +258,78 @@ describe("planeVisibilityAction：菜单里能隐藏还是恢复", () => {
         status,
       ).toBeNull();
     }
+  });
+});
+
+describe("四象限显示时间窗口", () => {
+  it("绝对时间：早于显示起点隐藏，到达隐藏起点隐藏", () => {
+    const task = makeTask({ planeShowFrom: 1_000, planeHideAt: 5_000 });
+    expect(hasPlaneWindow(task)).toBe(true);
+    expect(isHiddenFromPlane(task, 999)).toBe(true);
+    expect(getPlaneVisibility(task, 999).reason).toBe("before-show");
+    expect(isHiddenFromPlane(task, 1_000)).toBe(false);
+    expect(isHiddenFromPlane(task, 4_999)).toBe(false);
+    expect(isHiddenFromPlane(task, 5_000)).toBe(true);
+    expect(getPlaneVisibility(task, 5_000).reason).toBe("after-hide");
+  });
+
+  it("相对开始时间：提前 1 天显示、开始当天结束后隐藏", () => {
+    const start = new Date(2026, 11, 25, 15, 0, 0, 0).getTime();
+    const day = 24 * 60 * 60 * 1000;
+    const task = makeTask({
+      startAt: start,
+      planeShowRule: { anchor: "start", offsetDays: -1 },
+      planeHideRule: { anchor: "start", offsetDays: 0 },
+    });
+    expect(isHiddenFromPlane(task, startOfDay(start) - day - 1)).toBe(true);
+    expect(isHiddenFromPlane(task, startOfDay(start) - day)).toBe(false);
+    expect(isHiddenFromPlane(task, startOfDay(start))).toBe(false);
+    expect(isHiddenFromPlane(task, endOfDay(start))).toBe(false);
+    expect(isHiddenFromPlane(task, endOfDay(start) + 1)).toBe(true);
+  });
+
+  it("occurrence 锚点：非重复任务默认当天 00:00 到当天结束", () => {
+    const start = new Date(2026, 11, 25, 15, 0, 0, 0).getTime();
+    const task = makeTask({
+      startAt: start,
+      planeShowRule: { anchor: "occurrence", offsetDays: 0 },
+      planeHideRule: { anchor: "occurrence", offsetDays: 0 },
+    });
+    expect(isHiddenFromPlane(task, startOfDay(start) - 1)).toBe(true);
+    expect(isHiddenFromPlane(task, startOfDay(start))).toBe(false);
+    expect(isHiddenFromPlane(task, endOfDay(start))).toBe(false);
+    expect(isHiddenFromPlane(task, endOfDay(start) + 1)).toBe(true);
+  });
+
+  it("重复日程：只在每次发生当天显示，间隔日隐藏", () => {
+    const start = new Date(2026, 11, 2, 10, 0, 0, 0).getTime();
+    const task = makeTask({
+      startAt: start,
+      rrule: "FREQ=WEEKLY;BYDAY=WE;COUNT=5",
+      planeShowRule: { anchor: "occurrence", offsetDays: 0 },
+      planeHideRule: { anchor: "occurrence", offsetDays: 0 },
+    });
+    const dec23 = new Date(2026, 11, 23, 12, 0, 0, 0).getTime();
+    const dec24 = new Date(2026, 11, 24, 12, 0, 0, 0).getTime();
+    const dec22 = new Date(2026, 11, 22, 12, 0, 0, 0).getTime();
+    expect(isHiddenFromPlane(task, dec22)).toBe(true);
+    expect(getPlaneVisibility(task, dec22).reason).toBe("before-show");
+    expect(isHiddenFromPlane(task, dec23)).toBe(false);
+    expect(isHiddenFromPlane(task, dec24)).toBe(true);
+    expect(getPlaneVisibility(task, dec24).reason).toBe("before-show");
+  });
+
+  it("没有窗口时保持旧行为；手动隐藏仍然优先", () => {
+    const task = makeTask({ status: "todo", startAt: 1_000 });
+    expect(hasPlaneWindow(task)).toBe(false);
+    expect(isHiddenFromPlane(task, 999_999)).toBe(false);
+
+    const done = makeTask({
+      status: "done",
+      completedAt: 1_000,
+      planeHidden: true,
+      planeShowFrom: 0,
+    });
+    expect(getPlaneVisibility(done, 2_000).reason).toBe("manual");
   });
 });

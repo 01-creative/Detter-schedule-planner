@@ -151,6 +151,42 @@ describe("TaskDetailPanel：日期 + 时刻输入", () => {
   });
 });
 
+describe("TaskDetailPanel：四象限显示时间", () => {
+  it("当天显示：写入 occurrence 显示/隐藏规则，清空绝对时间", async () => {
+    const user = userEvent.setup();
+    const startAt = new Date(2026, 11, 25, 15, 0, 0, 0).getTime();
+    const { patches } = renderTaskPanel(makeTask({ startAt }));
+
+    await user.click(screen.getByRole("button", { name: "当天显示" }));
+    expect(patches).toHaveBeenLastCalledWith(expect.anything(), {
+      planeShowFrom: null,
+      planeShowRule: { anchor: "occurrence", offsetDays: 0 },
+      planeHideAt: null,
+      planeHideRule: { anchor: "occurrence", offsetDays: 0 },
+    });
+  });
+
+  it("显示方式切换：指定时间写入绝对时间并清掉相对规则；相对日期写入规则", async () => {
+    const user = userEvent.setup();
+    const startAt = new Date(2026, 11, 25, 15, 0, 0, 0).getTime();
+    const { patches } = renderTaskPanel(
+      makeTask({ startAt, planeShowRule: { anchor: "start", offsetDays: -1 } }),
+    );
+
+    await user.selectOptions(screen.getByLabelText("显示方式"), "absolute");
+    expect(patches).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({ planeShowRule: null, planeShowFrom: expect.any(Number) }),
+    );
+
+    await user.selectOptions(screen.getByLabelText("显示方式"), "always");
+    expect(patches).toHaveBeenLastCalledWith(expect.anything(), {
+      planeShowFrom: null,
+      planeShowRule: null,
+    });
+  });
+});
+
 describe("StopAtPointDialog：到达该点的时间", () => {
   const NOW = Date.now();
   const defaultAtMs = Math.ceil((NOW + 60 * 60_000) / 60_000) * 60_000;

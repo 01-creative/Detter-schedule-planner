@@ -1,7 +1,7 @@
 import { Fragment } from "react";
 import type { ReactNode } from "react";
 import { Button, cn } from "@detter/ui";
-import { PanelRightClose, PanelRightOpen, Plus, Target } from "lucide-react";
+import { CalendarClock, PanelRightClose, PanelRightOpen, Plus, Target } from "lucide-react";
 import type { Quadrant } from "@detter/shared";
 import { QUADRANT_ORDER } from "@detter/shared";
 import { PageHeading } from "@/components/common/PageHeading";
@@ -22,6 +22,8 @@ export interface BoardStatsBarProps {
   onOpenGoalRail: () => void;
   onToggleGoalRail: () => void;
   goalRailCollapsed: boolean;
+  dayShowCount: number;
+  onDayShowEvents: () => void;
 }
 
 interface Metric {
@@ -37,6 +39,8 @@ export function BoardStatsBar({
   onOpenGoalRail,
   onToggleGoalRail,
   goalRailCollapsed,
+  dayShowCount,
+  onDayShowEvents,
 }: BoardStatsBarProps) {
   const hasTasks = stats.open > 0;
   const metrics: Metric[] = [];
@@ -98,10 +102,7 @@ export function BoardStatsBar({
       />
 
       <div className="ml-auto flex items-center gap-1.5">
-        <ul
-          aria-label="四象限未完成计数"
-          className="mr-1 hidden items-center gap-2.5 xl:flex"
-        >
+        <ul aria-label="四象限未完成计数" className="mr-1 hidden items-center gap-2.5 xl:flex">
           {QUADRANT_ORDER.map((quadrant: Quadrant) => (
             <li key={quadrant} className="flex items-center gap-1 text-micro text-ink-500">
               <span
@@ -115,6 +116,19 @@ export function BoardStatsBar({
             </li>
           ))}
         </ul>
+
+        <Button
+          size="sm"
+          variant="secondary"
+          aria-label="把未完成日程设为当天显示"
+          title="未完成日程：当天 00:00 显示，当天结束后隐藏"
+          onClick={onDayShowEvents}
+          leftIcon={<CalendarClock className="size-3.5" aria-hidden="true" />}
+          className="hidden md:inline-flex"
+        >
+          日程当天显示
+          {dayShowCount > 0 && <span className="tabular text-ink-500">（{dayShowCount}）</span>}
+        </Button>
 
         <Button
           size="sm"

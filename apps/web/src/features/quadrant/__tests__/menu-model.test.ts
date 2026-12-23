@@ -137,6 +137,26 @@ describe("buildTaskContextMenu", () => {
     expect(findEntry(items, "delete")).toMatchObject({ danger: true });
   });
 
+  it("有开始/截止时间的任务提供「当天显示」，已配置窗口的提供「清除显示时间」", () => {
+    const scheduled = buildTaskContextMenu({
+      task: task({ startAt: 1_000 }),
+      goals: [],
+      quadrant: 1,
+    });
+    expect(findEntry(scheduled, "plane-day-show")).toMatchObject({ label: "当天显示" });
+    expect(findEntry(scheduled, "plane-window-clear")).toBeUndefined();
+
+    const windowed = buildTaskContextMenu({
+      task: task({
+        startAt: 1_000,
+        planeShowRule: { anchor: "occurrence", offsetDays: 0 },
+      }),
+      goals: [],
+      quadrant: 1,
+    });
+    expect(findEntry(windowed, "plane-window-clear")).toMatchObject({ label: "清除显示时间" });
+  });
+
   describe("已完成任务的平面可见性（手动隐藏 / 24h 自动隐藏）", () => {
     const NOW = 100 * DONE_PLANE_TTL_MS;
     const HOUR = 60 * 60 * 1000;

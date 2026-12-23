@@ -160,10 +160,11 @@ Content-Type: application/json
 | ----------------------------- | --------------------------------------------------------------------------------- | ---------------------------------------------- |
 | `list_tasks`                  | `from?` `to?` `status?` `quadrant?` `goalId?` `limit?`                            | 查任务                                         |
 | `get_task`                    | `id`                                                                              | 单条详情                                       |
-| `create_task`                 | `title` `quadrant?` `dueAt?` `startAt?` `goalId?` `tags?` `notes?`                | 建任务                                         |
-| `update_task`                 | `id` + 任意字段                                                                   | 改任务                                         |
+| `create_task`                 | `title` `quadrant?` `dueAt?` `startAt?` `goalId?` `tags?` `notes?` + 显示时间字段 | 建任务                                         |
+| `update_task`                 | `id` + 任意字段（含显示时间字段）                                                 | 改任务                                         |
 | `complete_task`               | `id`                                                                              | 标记完成                                       |
 | `delete_task`                 | `id`                                                                              | 软删除                                         |
+| `apply_day_visibility`        | `dryRun?`                                                                         | 把未完成日程点批量设为「当天显示」             |
 | `list_goals`                  | `status?` `kind?`                                                                 | 查目标                                         |
 | `create_goal`                 | `title` `kind?` `horizon?` `rrule?`                                               | 建目标                                         |
 | `update_goal`                 | `id` + 字段                                                                       | 改目标                                         |
@@ -311,7 +312,7 @@ AI 输出建议 → 用户确认 → 用 `triage_inbox` 批量写入（或手动
 ```
 
 - 端点：`GET /api/v1/ai/chat/config`（非敏感配置 + 预设元数据）、`POST /api/v1/ai/chat`（需 session 的 `write` scope；受 `protectedApi` 的 CSRF 校验保护）。
-- **操作范围只在平台内部**：模型工具清单直接由 `listMcpTools()` 生成（当前 36 个工具，含思维导图），执行一律经 `callMcpTool`；浏览器不直连模型厂商，密钥不进前端、不进响应、不进日志。
+- **操作范围只在平台内部**：模型工具清单直接由 `listMcpTools()` 生成（当前 37 个工具，含思维导图与显示时间），执行一律经 `callMcpTool`；浏览器不直连模型厂商，密钥不进前端、不进响应、不进日志。
 - **只读预设双重收紧**：「今日安排」既不向模型暴露写工具，又用 `scopes: ["read"]` 调 `callMcpTool`；即使模型硬调 `create_task` 也会被拒并作为工具错误回填。
 - **系统提示词分节**（参考 DeepSeek Harness 的组装方式）：固定身份与边界 → 工具使用规则 → 决策规则 → 回复风格 → 当前预设指令 → 动态运行时上下文（当前时间、时区、星期）→ 工具清单。提示词只在服务端，`GET config` 只回预设 id/名称/描述。
 - **图片**：用户消息可带 data URL 图片（最多 4 张、请求体 JSON ≤ 900KB；前端先用 canvas 压到长边 ≤1600px / JPEG 0.82 并按预算降档）。厂商报「不支持图片」时翻译成清晰提示；DeepSeek 官方 `deepseek-chat` 目前不支持图片。

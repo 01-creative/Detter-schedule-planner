@@ -18,7 +18,7 @@ import { db } from "@/db";
 import { createTaskFromGoal } from "@/features/goals/goal-actions";
 import { openGoalDialog } from "@/features/goals/goal-dialog";
 import { useQuadrantDrag } from "./DragProvider";
-import { isHiddenFromPlane } from "@/features/goals/work-items";
+import { hasPlaneWindow, isHiddenFromPlane } from "@/features/goals/work-items";
 import { useAllCourses, useAllGoals, useBoardTasks } from "./queries";
 import { useIsMobile } from "./useMediaQuery";
 import { computeBoardStats } from "./stats";
@@ -154,6 +154,19 @@ export function QuadrantBoard() {
     () => tasks.filter((task) => !isHiddenFromPlane(task, now)),
     [tasks, now],
   );
+  /** 未完成、有开始时间且没有截止时间的日程点里还没设置显示时间的：批量「当天显示」只改这些。 */
+  const dayShowCandidates = useMemo(
+    () =>
+      tasks.filter(
+        (task) =>
+          task.status !== "done" &&
+          task.status !== "dropped" &&
+          typeof task.startAt === "number" &&
+          task.dueAt == null &&
+          !hasPlaneWindow(task),
+      ),
+    [tasks],
+  );
   const goals = useAllGoals();
   const courses = useAllCourses();
   const { draggingKind, overQuadrant, isClickSuppressed, setDropHandlers } = useQuadrantDrag();
@@ -182,6 +195,7 @@ export function QuadrantBoard() {
   );
   const [undo, setUndo] = useState<UndoState | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Task | null>(null);
+  const [dayShowConfirmOpen, setDayShowConfirmOpen] = useState(false);
   /** 「在此设置中止点…」对话框：记录点击的任务、坐标与默认到达时间 */
   const [stopDialog, setStopDialog] = useState<{
     taskId: string;
@@ -709,6 +723,35 @@ export function QuadrantBoard() {
           });
         return;
       }
+      if (key === "plane-day-show") {
+        void patchTask(task, {
+          planeShowFrom: null,
+          planeShowRule: { anchor: "occurrence", offsetDays: 0 },
+          planeHideAt: null,
+          planeHideRule: { anchor: "occurrence", offsetDays: 0 },
+        })
+          .then(() => {
+            if (selectedId === task.id) setSelectedId(null);
+            toast({
+              title: "已设为当天显示",
+              description: "开始/截止当天显示，当天结束后隐藏；右栏仍保留",
+              tone: "success",
+            });
+          })
+          .catch(() => toast({ title: "设置显示时间失败", tone: "danger" }));
+        return;
+      }
+      if (key === "plane-window-clear") {
+        void patchTask(task, {
+          planeShowFrom: null,
+          planeShowRule: null,
+          planeHideAt: null,
+          planeHideRule: null,
+        })
+          .then(() => toast({ title: "已清除显示时间", tone: "success" }))
+          .catch(() => toast({ title: "清除显示时间失败", tone: "danger" }));
+        return;
+      }
       if (key.startsWith("move:")) {
         const quadrant = Number(key.slice(5));
         if (quadrant === 1 || quadrant === 2 || quadrant === 3 || quadrant === 4) {
@@ -942,6 +985,34 @@ export function QuadrantBoard() {
 
   const openGoalRail = useCallback(() => setGoalRailDrawerOpen(true), [setGoalRailDrawerOpen]);
 
+  const applyDayShowToEvents = useCallback(async () => {
+    const candidates = dayShowCandidates;
+    if (candidates.length === 0) {
+      toast({ title: "没有需要设置的未完成日程", tone: "neutral" });
+      return;
+    }
+    try {
+      await Promise.all(
+        candidates.map((task) =>
+          patchTask(task, {
+            planeShowFrom: null,
+            planeShowRule: { anchor: "occurrence", offsetDays: 0 },
+            planeHideAt: null,
+            planeHideRule: { anchor: "occurrence", offsetDays: 0 },
+          }),
+        ),
+      );
+      if (selectedId && candidates.some((task) => task.id === selectedId)) setSelectedId(null);
+      toast({
+        title: `已设置 ${candidates.length} 个日程`,
+        description: "开始当天显示，当天结束后隐藏；右栏仍保留",
+        tone: "success",
+      });
+    } catch {
+      toast({ title: "设置失败", description: "请刷新后再试", tone: "danger" });
+    }
+  }, [dayShowCandidates, selectedId, toast]);
+
   if (loading || !coordsReady) return <BoardSkeleton />;
 
   return (
@@ -952,6 +1023,8 @@ export function QuadrantBoard() {
         onOpenGoalRail={openGoalRail}
         onToggleGoalRail={toggleGoalRail}
         goalRailCollapsed={goalRailCollapsed}
+        dayShowCount={dayShowCandidates.length}
+        onDayShowEvents={() => setDayShowConfirmOpen(true)}
       />
 
       <div className="mt-3 flex min-h-0 flex-1 flex-col">
@@ -1078,6 +1151,17 @@ export function QuadrantBoard() {
           if (!target) return;
           setDetailId(null);
           void deleteWithUndo(target);
+        }}
+      />
+
+      <ConfirmDialog
+        open={dayShowConfirmOpen}
+        onOpenChange={setDayShowConfirmOpen}
+        title={`把 ${dayShowCandidates.length} 个日程设为当天显示？`}
+        description="未完成日程会改成：当天 00:00 显示，当天结束后隐藏；已有自定义显示时间的日程会跳过。右栏仍保留这些卡。"
+        confirmLabel="设为当天显示"
+        onConfirm={() => {
+          void applyDayShowToEvents();
         }}
       />
     </div>

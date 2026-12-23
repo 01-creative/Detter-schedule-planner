@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   ChecklistItemSchema,
+  PlaneVisibilityRuleSchema,
   QuadrantSchema,
   TASK_KINDS,
   TASK_STATUSES,
@@ -77,6 +78,10 @@ const createFields = z.object({
   pinned: z.boolean().default(false),
   sortIndex: z.number().default(0),
   rrule: z.string().nullable().default(null),
+  planeShowFrom: nullableInt.default(null),
+  planeShowRule: PlaneVisibilityRuleSchema.nullable().default(null),
+  planeHideAt: nullableInt.default(null),
+  planeHideRule: PlaneVisibilityRuleSchema.nullable().default(null),
 });
 
 /** 修改时允许给的字段：覆盖了 UI 详情面板与 MCP update_task 的全部用法。 */
@@ -93,6 +98,11 @@ const updateFields = z.object({
   posY: z.number().optional(),
   /** 已完成任务手动从平面隐藏 / 恢复显示（见 entities.TaskSchema.planeHidden） */
   planeHidden: z.boolean().optional(),
+  /** 四象限显示窗口（绝对时间 / 相对规则） */
+  planeShowFrom: nullableInt.optional(),
+  planeShowRule: PlaneVisibilityRuleSchema.nullable().optional(),
+  planeHideAt: nullableInt.optional(),
+  planeHideRule: PlaneVisibilityRuleSchema.nullable().optional(),
   velocityX: z.number().min(-10).max(10).optional(),
   velocityY: z.number().min(-10).max(10).optional(),
   velocityAt: nullableInt.optional(),
@@ -191,6 +201,10 @@ export const taskCreate = defineCommand({
       pinned: input.pinned,
       sortIndex: input.sortIndex,
       rrule: input.rrule,
+      planeShowFrom: input.planeShowFrom,
+      planeShowRule: input.planeShowRule,
+      planeHideAt: input.planeHideAt,
+      planeHideRule: input.planeHideRule,
     };
     if (input.remindOffsets !== undefined) data.remindOffsets = input.remindOffsets;
 

@@ -5,16 +5,26 @@ import {
   CalendarClock,
   Check,
   Circle,
+  Eye,
   ListChecks,
   Plus,
   Square,
   Trash2,
   X,
 } from "lucide-react";
-import type { Course, Goal, Quadrant, Task } from "@detter/shared";
-import { QUADRANT_META, QUADRANT_ORDER, clearMotion, releaseStop, shortId } from "@detter/shared";
+import type { Course, Goal, PlaneRuleAnchor, Quadrant, Task } from "@detter/shared";
+import {
+  QUADRANT_META,
+  QUADRANT_ORDER,
+  clearMotion,
+  endOfDay,
+  releaseStop,
+  shortId,
+  startOfDay,
+} from "@detter/shared";
 import { Badge, Button, DateTimeField, Input, Sheet, Switch, Textarea, cn } from "@detter/ui";
-import { formatDateLabel, formatRelative } from "@/lib/format";
+import { formatClock, formatDateLabel, formatRelative } from "@/lib/format";
+import { getPlaneVisibility, hasPlaneWindow } from "@/features/goals/work-items";
 import { TagField } from "./TagField";
 import { taskNumber } from "@/lib/task-label";
 import { fromDatetimeLocalValue, toDatetimeLocalValue } from "./datetime-input";
@@ -58,6 +68,66 @@ function parseEstimateHours(raw: string): number | null | "invalid" {
 }
 
 type TimeKey = "startAt" | "endAt" | "dueAt";
+
+type PlaneMode = "always" | "absolute" | "relative";
+
+const SHOW_ANCHORS: Array<{ value: PlaneRuleAnchor; label: string }> = [
+  { value: "occurrence", label: "日程当天（重复按每次）" },
+  { value: "start", label: "开始时间（首次）" },
+  { value: "due", label: "截止时间" },
+  { value: "created", label: "创建时间" },
+];
+
+const HIDE_ANCHORS: Array<{ value: PlaneRuleAnchor; label: string }> = [
+  { value: "occurrence", label: "日程当天（重复按每次）" },
+  { value: "start", label: "开始时间" },
+  { value: "due", label: "截止时间" },
+  { value: "completed", label: "完成时间" },
+];
+
+function planeMode(value: number | null | undefined, rule: unknown): PlaneMode {
+  if (typeof value === "number") return "absolute";
+  if (rule) return "relative";
+  return "always";
+}
+
+function defaultRuleAnchor(task: Task): PlaneRuleAnchor {
+  if (task.rrule && typeof task.startAt === "number") return "occurrence";
+  if (typeof task.startAt === "number") return "start";
+  if (typeof task.dueAt === "number") return "due";
+  return "created";
+}
+
+function planeStateText(task: Task, now: number): string {
+  const visibility = getPlaneVisibility(task, now);
+  if (visibility.hidden) {
+    switch (visibility.reason) {
+      case "before-show":
+        return visibility.showAt !== null
+          ? `未到显示时间（${formatDateLabel(visibility.showAt)} ${formatClock(visibility.showAt)} 开始显示）`
+          : "未到显示时间";
+      case "after-hide":
+        return visibility.hideAt !== null
+          ? `已过隐藏时间（${formatDateLabel(visibility.hideAt)} ${formatClock(visibility.hideAt)} 隐藏）`
+          : "已过隐藏时间";
+      case "manual":
+        return "已从平面隐藏";
+      case "done-ttl":
+        return "已完成满 24 小时，已自动隐藏";
+      default:
+        return "当前不在显示时间";
+    }
+  }
+  if (!visibility.scheduled) return "当前显示在四象限";
+  const parts: string[] = [];
+  if (visibility.showAt !== null) {
+    parts.push(`${formatDateLabel(visibility.showAt)} ${formatClock(visibility.showAt)} 显示`);
+  }
+  if (visibility.hideAt !== null) {
+    parts.push(`${formatDateLabel(visibility.hideAt)} ${formatClock(visibility.hideAt)} 隐藏`);
+  }
+  return parts.length > 0 ? `当前显示中（${parts.join("，")}）` : "当前显示在四象限";
+}
 
 export function TaskDetailPanel({
   task,
@@ -160,6 +230,47 @@ export function TaskDetailPanel({
   const currentQuadrant = effectiveQuadrant ?? task.quadrant;
   const motion = buildMotionDetail(task, now);
   const showMotion = motion.moving || task.velocityStopAt !== null;
+  const showMode = planeMode(task.planeShowFrom, task.planeShowRule);
+  const hideMode = planeMode(task.planeHideAt, task.planeHideRule);
+  const canDayShow =
+    typeof task.startAt === "number" || typeof task.dueAt === "number" || Boolean(task.rrule);
+  const changeShowMode = (mode: PlaneMode) => {
+    if (mode === "always") {
+      patch({ planeShowFrom: null, planeShowRule: null });
+      return;
+    }
+    if (mode === "absolute") {
+      patch({
+        planeShowRule: null,
+        planeShowFrom: task.planeShowFrom ?? startOfDay(now),
+      });
+      return;
+    }
+    patch({
+      planeShowFrom: null,
+      planeShowRule: task.planeShowRule ?? {
+        anchor: defaultRuleAnchor(task),
+        offsetDays: 0,
+      },
+    });
+  };
+  const changeHideMode = (mode: PlaneMode) => {
+    if (mode === "always") {
+      patch({ planeHideAt: null, planeHideRule: null });
+      return;
+    }
+    if (mode === "absolute") {
+      patch({ planeHideRule: null, planeHideAt: task.planeHideAt ?? endOfDay(now) });
+      return;
+    }
+    patch({
+      planeHideAt: null,
+      planeHideRule: task.planeHideRule ?? {
+        anchor: defaultRuleAnchor(task),
+        offsetDays: 0,
+      },
+    });
+  };
 
   return (
     <Sheet
@@ -278,6 +389,197 @@ export function TaskDetailPanel({
                 }}
               />
             </Field>
+          </div>
+        </section>
+
+        <section aria-label="平面显示时间">
+          <SectionTitle icon={<Eye className="size-3.5" aria-hidden="true" />}>
+            显示时间
+          </SectionTitle>
+          <p className="mt-1 text-micro text-ink-500">
+            未到显示时间或已过隐藏时间，点会从四象限隐藏；右栏仍保留，可随时改回来。
+          </p>
+          <div className="mt-2 space-y-2.5 rounded-lg border border-border bg-surface-sunken/40 p-2.5">
+            <div className="grid grid-cols-[2.5rem_minmax(0,1fr)] items-start gap-2">
+              <span className="pt-1.5 text-caption text-ink-700">显示</span>
+              <div className="space-y-1.5">
+                <select
+                  aria-label="显示方式"
+                  value={showMode}
+                  onChange={(event) => changeShowMode(event.target.value as PlaneMode)}
+                  className={cn(FIELD, "h-8")}
+                >
+                  <option value="always">始终显示</option>
+                  <option value="absolute">指定时间</option>
+                  <option value="relative">相对日期</option>
+                </select>
+                {showMode === "absolute" && (
+                  <DateTimeField
+                    value={toDatetimeLocalValue(task.planeShowFrom)}
+                    label="开始显示时间"
+                    defaultTime="00:00"
+                    onChange={(next) =>
+                      patch({ planeShowFrom: fromDatetimeLocalValue(next), planeShowRule: null })
+                    }
+                  />
+                )}
+                {showMode === "relative" && task.planeShowRule && (
+                  <div className="flex items-center gap-1.5">
+                    <select
+                      aria-label="显示锚点"
+                      value={task.planeShowRule.anchor}
+                      onChange={(event) =>
+                        patch({
+                          planeShowRule: {
+                            ...task.planeShowRule!,
+                            anchor: event.target.value as PlaneRuleAnchor,
+                          },
+                        })
+                      }
+                      className={cn(FIELD, "h-8 min-w-0 flex-1")}
+                    >
+                      {SHOW_ANCHORS.map((anchor) => (
+                        <option key={anchor.value} value={anchor.value}>
+                          {anchor.label}
+                        </option>
+                      ))}
+                    </select>
+                    <Input
+                      type="number"
+                      aria-label="显示偏移天数"
+                      value={task.planeShowRule.offsetDays}
+                      min={-3650}
+                      max={3650}
+                      step={1}
+                      className="h-8 w-20"
+                      onChange={(event) => {
+                        const value = Number(event.target.value);
+                        if (!Number.isFinite(value) || !task.planeShowRule) return;
+                        patch({
+                          planeShowRule: {
+                            ...task.planeShowRule,
+                            offsetDays: Math.max(-3650, Math.min(3650, Math.trunc(value))),
+                          },
+                        });
+                      }}
+                    />
+                    <span className="shrink-0 text-micro text-ink-500">天</span>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-[2.5rem_minmax(0,1fr)] items-start gap-2">
+              <span className="pt-1.5 text-caption text-ink-700">隐藏</span>
+              <div className="space-y-1.5">
+                <select
+                  aria-label="隐藏方式"
+                  value={hideMode}
+                  onChange={(event) => changeHideMode(event.target.value as PlaneMode)}
+                  className={cn(FIELD, "h-8")}
+                >
+                  <option value="always">不隐藏</option>
+                  <option value="absolute">指定时间</option>
+                  <option value="relative">相对日期</option>
+                </select>
+                {hideMode === "absolute" && (
+                  <DateTimeField
+                    value={toDatetimeLocalValue(task.planeHideAt)}
+                    label="隐藏开始时间"
+                    defaultTime="23:59"
+                    onChange={(next) =>
+                      patch({ planeHideAt: fromDatetimeLocalValue(next), planeHideRule: null })
+                    }
+                  />
+                )}
+                {hideMode === "relative" && task.planeHideRule && (
+                  <div className="flex items-center gap-1.5">
+                    <select
+                      aria-label="隐藏锚点"
+                      value={task.planeHideRule.anchor}
+                      onChange={(event) =>
+                        patch({
+                          planeHideRule: {
+                            ...task.planeHideRule!,
+                            anchor: event.target.value as PlaneRuleAnchor,
+                          },
+                        })
+                      }
+                      className={cn(FIELD, "h-8 min-w-0 flex-1")}
+                    >
+                      {HIDE_ANCHORS.map((anchor) => (
+                        <option key={anchor.value} value={anchor.value}>
+                          {anchor.label}
+                        </option>
+                      ))}
+                    </select>
+                    <Input
+                      type="number"
+                      aria-label="隐藏偏移天数"
+                      value={task.planeHideRule.offsetDays}
+                      min={-3650}
+                      max={3650}
+                      step={1}
+                      className="h-8 w-20"
+                      onChange={(event) => {
+                        const value = Number(event.target.value);
+                        if (!Number.isFinite(value) || !task.planeHideRule) return;
+                        patch({
+                          planeHideRule: {
+                            ...task.planeHideRule,
+                            offsetDays: Math.max(-3650, Math.min(3650, Math.trunc(value))),
+                          },
+                        });
+                      }}
+                    />
+                    <span className="shrink-0 text-micro text-ink-500">天</span>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <p className="text-micro text-ink-500">
+              相对日期：负数为提前，正数为延后；隐藏按锚点当天结束计算。
+            </p>
+
+            <div className="flex flex-wrap items-center gap-1.5 border-t border-border/60 pt-2">
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={!canDayShow}
+                title={
+                  canDayShow ? "开始/截止当天 00:00 显示，当天结束后隐藏" : "先设置开始或截止时间"
+                }
+                onClick={() =>
+                  patch({
+                    planeShowFrom: null,
+                    planeShowRule: { anchor: "occurrence", offsetDays: 0 },
+                    planeHideAt: null,
+                    planeHideRule: { anchor: "occurrence", offsetDays: 0 },
+                  })
+                }
+              >
+                当天显示
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={!hasPlaneWindow(task)}
+                onClick={() =>
+                  patch({
+                    planeShowFrom: null,
+                    planeShowRule: null,
+                    planeHideAt: null,
+                    planeHideRule: null,
+                  })
+                }
+              >
+                清除
+              </Button>
+              <span className="text-micro text-ink-500" data-plane-window-state="">
+                {planeStateText(task, now)}
+              </span>
+            </div>
           </div>
         </section>
 
