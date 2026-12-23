@@ -247,4 +247,49 @@ describe("MCP 思维导图工具", () => {
     });
     expect(badLockedCreate.error?.message).toContain("x/y");
   });
+
+  it("MCP 翻侧会递归对齐整支后代，而不只是直接子节点", async () => {
+    const server = await createTestServer();
+    const cookie = await setupUser(server);
+    const key = await createKey(server, cookie);
+    const created = toolData<{ map: { id: string }; root: { id: string } }>(
+      await callTool(server, key, "create_mind_map", { title: "递归翻侧" }),
+    );
+    const mapId = created.map.id;
+    const parent = toolData<{ id: string }>(
+      await callTool(server, key, "create_mind_node", {
+        mapId,
+        parentId: created.root.id,
+        text: "第一周考",
+        side: -1,
+      }),
+    );
+    const child = toolData<{ id: string }>(
+      await callTool(server, key, "create_mind_node", {
+        mapId,
+        parentId: parent.id,
+        text: "学术英语写作",
+      }),
+    );
+    const grandchild = toolData<{ id: string }>(
+      await callTool(server, key, "create_mind_node", {
+        mapId,
+        parentId: child.id,
+        text: "听力部分",
+      }),
+    );
+
+    await callTool(server, key, "update_mind_node", { id: parent.id, side: 1 });
+    const detail = toolData<{
+      nodes: Array<{ id: string; side: number | null; offsetX: number; offsetY: number }>;
+    }>(await callTool(server, key, "get_mind_map", { id: mapId, includePositions: true }));
+    const parentNode = detail.nodes.find((node) => node.id === parent.id)!;
+    for (const id of [child.id, grandchild.id]) {
+      expect(detail.nodes.find((node) => node.id === id)).toMatchObject({
+        side: null,
+        offsetX: parentNode.offsetX,
+        offsetY: parentNode.offsetY,
+      });
+    }
+  });
 });

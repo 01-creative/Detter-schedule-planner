@@ -1308,6 +1308,50 @@ async function alignMindChildrenOffsets(
   await runCommand(commandContext(ctx), "mindmap.move-nodes", { mapId, moves });
 }
 
+/** 翻侧时把整支后代统一继承新侧、统一使用父节点偏移（locked 子树保持不动）。 */
+async function flipMindSubtreeOffsets(
+  ctx: McpCallContext,
+  mapId: string,
+  parent: JsonObject,
+): Promise<void> {
+  if (parent.locked === true || parent.pinned === true) return;
+  const nodes = await listAllMindNodes(ctx, mapId);
+  const parentId = typeof parent.id === "string" ? parent.id : "";
+  if (!parentId) return;
+  const childrenByParent = new Map<string, JsonObject[]>();
+  for (const node of nodes) {
+    if (typeof node.parentId !== "string") continue;
+    const list = childrenByParent.get(node.parentId) ?? [];
+    list.push(node);
+    childrenByParent.set(node.parentId, list);
+  }
+  const offsetX = Number(parent.offsetX ?? 0);
+  const offsetY = Number(parent.offsetY ?? 0);
+  const moves: JsonObject[] = [];
+  const stack = [...(childrenByParent.get(parentId) ?? [])];
+  while (stack.length > 0) {
+    const child = stack.pop() as JsonObject;
+    if (child.locked === true || child.pinned === true) continue;
+    const childId = typeof child.id === "string" ? child.id : "";
+    if (!childId) continue;
+    moves.push({
+      id: childId,
+      x: Number(child.x ?? 0),
+      y: Number(child.y ?? 0),
+      pinned: false,
+      locked: false,
+      side: null,
+      offsetX,
+      offsetY,
+    });
+    for (const grandchild of childrenByParent.get(childId) ?? []) {
+      stack.push(grandchild);
+    }
+  }
+  if (moves.length === 0) return;
+  await runCommand(commandContext(ctx), "mindmap.move-nodes", { mapId, moves });
+}
+
 async function handleListMindMaps(ctx: McpCallContext, args: JsonObject): Promise<ToolOutcome> {
   const goalId = optionalStringArg(args, "goalId", 200);
   const limit = optionalIntArg(args, "limit", 1, 200) ?? 100;
@@ -1658,7 +1702,7 @@ async function handleUpdateMindNode(ctx: McpCallContext, args: JsonObject): Prom
   if (!node) throw ApiError.notFound("导图节点不存在");
   if (sideChanged) {
     try {
-      await alignMindChildrenOffsets(ctx, mapId, node);
+      await flipMindSubtreeOffsets(ctx, mapId, node);
     } catch {
       // 节点本身已更新；对齐失败不回滚整个修改
     }
