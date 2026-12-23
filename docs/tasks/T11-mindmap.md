@@ -55,7 +55,7 @@ src/pages/MindMapPage.tsx   ← 重写
 拖动语义：
 
 - 拖动只写 `offsetX/offsetY` 软偏移，不等于硬固定；结构变化后节点继续自动重排。
-- Shift 拖动整棵子树；跨过父节点中轴时自动翻转该支的左右侧。
+- Shift 拖动整棵子树；跨过父节点中轴时自动翻转该支的左右侧，并把子节点重新对齐到新侧。
 - 拖到另一节点上重挂时保留落点并整棵子树跟随，不再清空坐标导致乱飞。
 - 浮动工具条提供独立的「固定位置 / 取消固定」硬固定开关；只有硬固定节点使用绝对坐标。
 - 底部撤销条支持 `Ctrl+Z` 撤销、`Ctrl+Y`（或 `Ctrl+Shift+Z`）重做；重做窗口与撤销条一致约 6 秒。
@@ -83,12 +83,20 @@ src/pages/MindMapPage.tsx   ← 重写
 - 节点上显示小图标 + 引用实体标题（只读），点击跳转。
 - 浮动工具条：`转任务`、`关联目标`、`上色`、`折叠`、`固定位置`、`备注与计划用时`、`删除`。
 - 节点支持备注和计划用时（小时输入、分钟落库）；卡片底部显示一行备注预览与小时数。
-- 「转任务」：把节点文本作为标题建任务（`goalId = map.goalId`），节点变 `kind: "task"`、`refId = taskId`，任务完成后节点打勾 + 文字变灰。
+- 「转任务」：把节点文本作为标题建任务（优先沿用祖先目标节点的 `refId`，否则用 `map.goalId`），节点变 `kind: "task"`、`refId = taskId`，任务完成后节点打勾 + 文字变灰。
 
 ### 3.5 从目标生成
 
 - `新建导图` 时可选「从目标生成」：根节点 = 目标标题，第一层 = 目标下的任务（最多 12 个）。
 - OKR 页的「生成导图」按钮（T09 预留入口）：根 = Objective，一层 = KR，二层 = 关联任务。
+
+### 3.6 AI / MCP 接口
+
+- 导图是独立数据源：AI 先 `list_mind_maps` / `get_mind_map` 读完整节点，再排程或整理；`search` 也会返回导图标题与节点文字/备注。
+- 节点写入覆盖：`create_mind_map` / `update_mind_map` / `delete_mind_map`、`create_mind_node` / `update_mind_node` / `delete_mind_node`。
+- `update_mind_node` 覆盖页面上的改名、备注、计划用时、颜色、收起、硬固定、软偏移、左右侧、排序、重挂；重挂会拒绝环。
+- 位置语义与页面一致：软节点用 `offsetX/offsetY`；`x/y` 只在 `locked=true` 时生效；取消硬固定需要同时给 `offsetX/offsetY`（否则会回到自动布局）。新建节点/翻侧后会重新对齐子节点偏移。
+- `convert_mind_node_to_task` 对应「转任务」；`generate_mind_map_from_goal` 对应「从目标生成」。
 
 ---
 

@@ -656,6 +656,9 @@ describe("AI 对话服务端 · 预设与只读保护", () => {
     const names = providerTools(0).map((tool) => tool.function.name);
     expect(names).toContain("get_agenda");
     expect(names).toContain("list_tasks");
+    expect(names).toContain("list_mind_maps");
+    expect(names).toContain("get_mind_map");
+    expect(names).not.toContain("create_mind_map");
     expect(names).not.toContain("create_task");
     expect(names).not.toContain("delete_task");
     const systemPrompt = String(providerMessages(0)[0]?.content ?? "");
@@ -687,6 +690,9 @@ describe("系统提示词（纯函数）", () => {
     expect(prompt).toContain("### create_task");
     expect(prompt).toContain("### list_courses");
     expect(prompt).toContain("### add_assessment");
+    expect(prompt).toContain("### get_mind_map");
+    expect(prompt).toContain("### create_mind_node");
+    expect(prompt).toContain("思维导图是独立的数据源");
     expect(prompt).toContain("不要在没有调用工具的情况下声称");
   });
 

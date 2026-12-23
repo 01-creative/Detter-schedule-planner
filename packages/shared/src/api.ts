@@ -273,6 +273,16 @@ export const MCP_TOOLS = [
   "add_assignment",
   "get_course_plan",
   "set_semester_start",
+  "list_mind_maps",
+  "get_mind_map",
+  "create_mind_map",
+  "update_mind_map",
+  "delete_mind_map",
+  "create_mind_node",
+  "update_mind_node",
+  "delete_mind_node",
+  "convert_mind_node_to_task",
+  "generate_mind_map_from_goal",
 ] as const;
 export type McpToolName = (typeof MCP_TOOLS)[number];
 

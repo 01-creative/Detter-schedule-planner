@@ -5,7 +5,7 @@ import { call, createTestServer, setupUser, type TestServer } from "./helpers";
 
 /**
  * MCP 验收（T12 §7）：
- * - 协议：initialize / tools/list(19 个) / tools/call / ping / 错误码；
+ * - 协议：initialize / tools/list（工具数与 MCP_TOOLS 一致）/ tools/call / ping / 错误码；
  * - 权限：Bearer-only、read 不能写、写操作进 audit_log；
  * - 语义：create_task 真的落库、get_agenda 只给当天、get_context_pack 符合契约。
  *
@@ -63,7 +63,8 @@ async function rpc(
 function toolData(envelope: RpcEnvelope): unknown {
   const result = envelope.result as ToolCallResult | undefined;
   const text = result?.content?.[0]?.text;
-  if (typeof text !== "string") throw new Error(`MCP 结果缺少 text content：${JSON.stringify(envelope)}`);
+  if (typeof text !== "string")
+    throw new Error(`MCP 结果缺少 text content：${JSON.stringify(envelope)}`);
   return JSON.parse(text) as unknown;
 }
 
@@ -90,7 +91,10 @@ describe("MCP server", () => {
   it("initialize 返回协议版本、tools 能力与 serverInfo", async () => {
     const server = await createTestServer({ now: () => LOCAL_NOW });
     const cookie = await setupUser(server);
-    const key = await createKey(server, cookie, { name: "claude-desktop", scopes: ["read", "write"] });
+    const key = await createKey(server, cookie, {
+      name: "claude-desktop",
+      scopes: ["read", "write"],
+    });
 
     const response = await rpc(server, key.plaintext, {
       jsonrpc: "2.0",
@@ -118,7 +122,10 @@ describe("MCP server", () => {
     expect(result.instructions).toContain("毫秒时间戳");
 
     // 客户端随后发的 initialized 通知：202 且无响应体
-    const notification = await rpc(server, key.plaintext, { jsonrpc: "2.0", method: "notifications/initialized" });
+    const notification = await rpc(server, key.plaintext, {
+      jsonrpc: "2.0",
+      method: "notifications/initialized",
+    });
     expect(notification.status).toBe(202);
     expect(notification.json).toEqual({});
   });
@@ -134,15 +141,19 @@ describe("MCP server", () => {
     expect(response.json.result).toEqual({});
   });
 
-  it("tools/list 返回与契约一致的 19 个工具，每个都有 description 与合法 inputSchema", async () => {
+  it("tools/list 返回与契约一致的全部工具，每个都有 description 与合法 inputSchema", async () => {
     const server = await createTestServer();
     const cookie = await setupUser(server);
     const key = await createKey(server, cookie, { name: "cursor", scopes: ["read", "write"] });
 
-    const response = await rpc(server, key.plaintext, { jsonrpc: "2.0", id: 2, method: "tools/list" });
+    const response = await rpc(server, key.plaintext, {
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/list",
+    });
     expect(response.status).toBe(200);
     const tools = (response.json.result as ToolListResult).tools;
-    expect(tools).toHaveLength(26);
+    expect(tools).toHaveLength(MCP_TOOLS.length);
     expect(tools.map((tool) => tool.name)).toEqual([...MCP_TOOLS]);
 
     for (const tool of tools) {
@@ -153,7 +164,11 @@ describe("MCP server", () => {
 
     const createTask = tools.find((tool) => tool.name === "create_task");
     expect(createTask?.inputSchema.required).toEqual(["title"]);
-    const quadrant = createTask?.inputSchema.properties.quadrant as { type: string; minimum: number; maximum: number };
+    const quadrant = createTask?.inputSchema.properties.quadrant as {
+      type: string;
+      minimum: number;
+      maximum: number;
+    };
     expect(quadrant).toMatchObject({ type: "integer", minimum: 1, maximum: 4 });
     expect(createTask?.description).toContain("毫秒时间戳");
     expect(createTask?.description).toContain("Q2");
@@ -162,7 +177,10 @@ describe("MCP server", () => {
   it("tools/call create_task 真的建出任务（并可在 REST 里读到）", async () => {
     const server = await createTestServer({ now: () => LOCAL_NOW });
     const cookie = await setupUser(server);
-    const key = await createKey(server, cookie, { name: "claude-desktop", scopes: ["read", "write"] });
+    const key = await createKey(server, cookie, {
+      name: "claude-desktop",
+      scopes: ["read", "write"],
+    });
     const dueAt = LOCAL_NOW + 3 * 3_600_000;
 
     const response = await rpc(server, key.plaintext, {
@@ -190,9 +208,14 @@ describe("MCP server", () => {
     expect(task.id).toBeTypeOf("string");
 
     // 与浏览器/同步看到的是同一条数据
-    const listed = await call<{ items: Array<Record<string, unknown>> }>(server, "GET", "/api/v1/tasks", {
-      headers: { authorization: `Bearer ${key.plaintext}` },
-    });
+    const listed = await call<{ items: Array<Record<string, unknown>> }>(
+      server,
+      "GET",
+      "/api/v1/tasks",
+      {
+        headers: { authorization: `Bearer ${key.plaintext}` },
+      },
+    );
     expect(listed.status).toBe(200);
     expect(listed.body.data?.items.map((item) => item.title)).toEqual(["交高数作业"]);
   });
@@ -229,7 +252,11 @@ describe("MCP server", () => {
     const cookie = await setupUser(server);
     const key = await createKey(server, cookie, { name: "cursor", scopes: ["read", "write"] });
 
-    const unknownMethod = await rpc(server, key.plaintext, { jsonrpc: "2.0", id: 6, method: "resources/list" });
+    const unknownMethod = await rpc(server, key.plaintext, {
+      jsonrpc: "2.0",
+      id: 6,
+      method: "resources/list",
+    });
     expect(unknownMethod.json.error?.code).toBe(-32601);
     expect(unknownMethod.json.error?.message).toContain("未知方法");
 
@@ -274,7 +301,12 @@ describe("MCP server", () => {
     const server = await createTestServer();
     const cookie = await setupUser(server);
 
-    const withCookie = await rpc(server, null, { jsonrpc: "2.0", id: 10, method: "tools/list" }, { cookie });
+    const withCookie = await rpc(
+      server,
+      null,
+      { jsonrpc: "2.0", id: 10, method: "tools/list" },
+      { cookie },
+    );
     expect(withCookie.status).toBe(401);
     expect(withCookie.json.error?.message).toContain("API Key");
 
@@ -285,7 +317,10 @@ describe("MCP server", () => {
   it("写操作落 audit_log（actor=apikey:<prefix>），读操作不落", async () => {
     const server = await createTestServer({ now: () => LOCAL_NOW });
     const cookie = await setupUser(server);
-    const key = await createKey(server, cookie, { name: "claude-desktop", scopes: ["read", "write"] });
+    const key = await createKey(server, cookie, {
+      name: "claude-desktop",
+      scopes: ["read", "write"],
+    });
 
     await rpc(server, key.plaintext, {
       jsonrpc: "2.0",
@@ -334,8 +369,14 @@ describe("MCP server", () => {
 
     const todayAt = new Date(2026, 10, 25, 15, 0, 0).getTime();
     const tomorrowAt = new Date(2026, 10, 26, 9, 0, 0).getTime();
-    await call(server, "POST", "/api/v1/tasks", { cookie, body: { title: "今天开会", startAt: todayAt } });
-    await call(server, "POST", "/api/v1/tasks", { cookie, body: { title: "明天上课", startAt: tomorrowAt } });
+    await call(server, "POST", "/api/v1/tasks", {
+      cookie,
+      body: { title: "今天开会", startAt: todayAt },
+    });
+    await call(server, "POST", "/api/v1/tasks", {
+      cookie,
+      body: { title: "明天上课", startAt: tomorrowAt },
+    });
 
     const agenda = await rpc(server, key.plaintext, {
       jsonrpc: "2.0",
@@ -354,15 +395,20 @@ describe("MCP server", () => {
       method: "tools/call",
       params: { name: "get_agenda", arguments: { date: "2026-11-26" } },
     });
-    expect((toolData(nextDay.json) as { items: Array<{ title: string }> }).items.map((item) => item.title)).toEqual([
-      "明天上课",
-    ]);
+    expect(
+      (toolData(nextDay.json) as { items: Array<{ title: string }> }).items.map(
+        (item) => item.title,
+      ),
+    ).toEqual(["明天上课"]);
   });
 
   it("get_context_pack 工具返回符合 ContextPackSchema 的数据", async () => {
     const server = await createTestServer({ now: () => LOCAL_NOW });
     const cookie = await setupUser(server);
-    const key = await createKey(server, cookie, { name: "claude-desktop", scopes: ["read", "write"] });
+    const key = await createKey(server, cookie, {
+      name: "claude-desktop",
+      scopes: ["read", "write"],
+    });
 
     await call(server, "POST", "/api/v1/tasks", {
       cookie,
@@ -387,7 +433,10 @@ describe("MCP server", () => {
   it("get_okr 工具把 OKR 与 KR 一起返回", async () => {
     const server = await createTestServer({ now: () => LOCAL_NOW });
     const cookie = await setupUser(server);
-    const key = await createKey(server, cookie, { name: "claude-desktop", scopes: ["read", "write"] });
+    const key = await createKey(server, cookie, {
+      name: "claude-desktop",
+      scopes: ["read", "write"],
+    });
 
     const okr = await call<{ id: string }>(server, "POST", "/api/v1/okrs", {
       cookie,
@@ -402,7 +451,13 @@ describe("MCP server", () => {
     expect(okr.status).toBe(201);
     const kr = await call(server, "POST", "/api/v1/key-results", {
       cookie,
-      body: { okrId: okr.body.data?.id, title: "完成 3 章复习", targetValue: 3, currentValue: 1, unit: "章" },
+      body: {
+        okrId: okr.body.data?.id,
+        title: "完成 3 章复习",
+        targetValue: 3,
+        currentValue: 1,
+        unit: "章",
+      },
     });
     expect(kr.status).toBe(201);
 
@@ -418,13 +473,20 @@ describe("MCP server", () => {
     };
     expect(data.objectives).toHaveLength(1);
     expect(data.objectives[0]?.objective).toBe("本周主线");
-    expect(data.objectives[0]?.krs[0]).toMatchObject({ title: "完成 3 章复习", currentValue: 1, targetValue: 3 });
+    expect(data.objectives[0]?.krs[0]).toMatchObject({
+      title: "完成 3 章复习",
+      currentValue: 1,
+      targetValue: 3,
+    });
   });
 
   it("capture → triage_inbox 能把一句话变成任务（agent 的一次完整操作）", async () => {
     const server = await createTestServer({ now: () => LOCAL_NOW });
     const cookie = await setupUser(server);
-    const key = await createKey(server, cookie, { name: "claude-desktop", scopes: ["read", "write"] });
+    const key = await createKey(server, cookie, {
+      name: "claude-desktop",
+      scopes: ["read", "write"],
+    });
 
     const captured = await rpc(server, key.plaintext, {
       jsonrpc: "2.0",
@@ -447,7 +509,10 @@ describe("MCP server", () => {
       jsonrpc: "2.0",
       id: 18,
       method: "tools/call",
-      params: { name: "triage_inbox", arguments: { id: captureData.inboxId, patch: { quadrant: 1 } } },
+      params: {
+        name: "triage_inbox",
+        arguments: { id: captureData.inboxId, patch: { quadrant: 1 } },
+      },
     });
     expect(triaged.json.error).toBeUndefined();
     const triagedData = toolData(triaged.json) as {
@@ -457,9 +522,14 @@ describe("MCP server", () => {
     expect(triagedData.task).toMatchObject({ title: "交高数作业", quadrant: 1, source: "capture" });
     expect(triagedData.task.startAt).toBe(new Date(2026, 10, 26, 15, 0, 0).getTime());
 
-    const inbox = await call<{ items: Array<Record<string, unknown>> }>(server, "GET", "/api/v1/inbox?status=pending", {
-      headers: { authorization: `Bearer ${key.plaintext}` },
-    });
+    const inbox = await call<{ items: Array<Record<string, unknown>> }>(
+      server,
+      "GET",
+      "/api/v1/inbox?status=pending",
+      {
+        headers: { authorization: `Bearer ${key.plaintext}` },
+      },
+    );
     expect(inbox.body.data?.items).toHaveLength(0);
 
     const triagedInbox = await call<{ items: Array<Record<string, unknown>> }>(
@@ -507,7 +577,9 @@ describe("MCP server", () => {
     const audit = await server.db.all<{ action: string; entity_id: string }>(
       "SELECT action, entity_id FROM audit_log ORDER BY at ASC",
     );
-    expect(audit.map((row) => row.action).sort()).toEqual(["mcp.complete_task", "mcp.delete_task"].sort());
+    expect(audit.map((row) => row.action).sort()).toEqual(
+      ["mcp.complete_task", "mcp.delete_task"].sort(),
+    );
     expect(audit.every((row) => row.entity_id === id)).toBe(true);
   });
 });

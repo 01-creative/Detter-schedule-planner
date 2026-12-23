@@ -156,34 +156,44 @@ Content-Type: application/json
 
 ### 3.3 工具清单
 
-| 工具                 | 参数                                                                              | 说明                                          |
-| -------------------- | --------------------------------------------------------------------------------- | --------------------------------------------- |
-| `list_tasks`         | `from?` `to?` `status?` `quadrant?` `goalId?` `limit?`                            | 查任务                                        |
-| `get_task`           | `id`                                                                              | 单条详情                                      |
-| `create_task`        | `title` `quadrant?` `dueAt?` `startAt?` `goalId?` `tags?` `notes?`                | 建任务                                        |
-| `update_task`        | `id` + 任意字段                                                                   | 改任务                                        |
-| `complete_task`      | `id`                                                                              | 标记完成                                      |
-| `delete_task`        | `id`                                                                              | 软删除                                        |
-| `list_goals`         | `status?` `kind?`                                                                 | 查目标                                        |
-| `create_goal`        | `title` `kind?` `horizon?` `rrule?`                                               | 建目标                                        |
-| `update_goal`        | `id` + 字段                                                                       | 改目标                                        |
-| `capture`            | `text`                                                                            | 快速捕获（走同一套 NLP）                      |
-| `list_inbox`         | `status?`                                                                         | 收件箱                                        |
-| `triage_inbox`       | `id` `patch`                                                                      | 把收件箱条目转成任务                          |
-| `get_okr`            | `period?` `periodStart?`                                                          | OKR + KR                                      |
-| `set_key_result`     | `krId` `currentValue`                                                             | 更新 KR 进度                                  |
-| `log_kpi`            | `kpiId` `value` `date?`                                                           | KPI 打卡                                      |
-| `get_kpi_summary`    | `from?` `to?`                                                                     | KPI 达成率                                    |
-| `get_agenda`         | `date?`                                                                           | 某天日程（默认今天）                          |
-| `get_context_pack`   | `range?`                                                                          | 上下文包                                      |
-| `search`             | `q` `limit?`                                                                      | 全局搜索（任务/目标/收件箱）                  |
-| `list_courses`       | `includeArchived?`                                                                | 课程 + 权重合计 + 本周周次 / 是否缺作业       |
-| `create_course`      | `name` `code?` `teacher?` `credits?` `semesterStart?` `weeklyHomework?` `goalId?` | 建课程                                        |
-| `update_course`      | `courseId?`/`course?` + 任意字段                                                  | 改课程（可归档）                              |
-| `add_assessment`     | `courseId?`/`course?` `title` `kind?` `weight?` `date?` `note?`                   | 加考核项，**自动建 Task**                     |
-| `add_assignment`     | `courseId?`/`course?` `title` `weekNo?` `date?`                                   | 记一次每周作业，自动建 Task                   |
-| `get_course_plan`    | `courseId?`/`course?`                                                             | 完整考核计划 + 占分构成 + 作业历史 + 缺记的周 |
-| `set_semester_start` | `date` `courseId?`                                                                | 设置学期第 1 周周一（全局或单门课）           |
+| 工具                          | 参数                                                                              | 说明                                           |
+| ----------------------------- | --------------------------------------------------------------------------------- | ---------------------------------------------- |
+| `list_tasks`                  | `from?` `to?` `status?` `quadrant?` `goalId?` `limit?`                            | 查任务                                         |
+| `get_task`                    | `id`                                                                              | 单条详情                                       |
+| `create_task`                 | `title` `quadrant?` `dueAt?` `startAt?` `goalId?` `tags?` `notes?`                | 建任务                                         |
+| `update_task`                 | `id` + 任意字段                                                                   | 改任务                                         |
+| `complete_task`               | `id`                                                                              | 标记完成                                       |
+| `delete_task`                 | `id`                                                                              | 软删除                                         |
+| `list_goals`                  | `status?` `kind?`                                                                 | 查目标                                         |
+| `create_goal`                 | `title` `kind?` `horizon?` `rrule?`                                               | 建目标                                         |
+| `update_goal`                 | `id` + 字段                                                                       | 改目标                                         |
+| `capture`                     | `text`                                                                            | 快速捕获（走同一套 NLP）                       |
+| `list_inbox`                  | `status?`                                                                         | 收件箱                                         |
+| `triage_inbox`                | `id` `patch`                                                                      | 把收件箱条目转成任务                           |
+| `get_okr`                     | `period?` `periodStart?`                                                          | OKR + KR                                       |
+| `set_key_result`              | `krId` `currentValue`                                                             | 更新 KR 进度                                   |
+| `log_kpi`                     | `kpiId` `value` `date?`                                                           | KPI 打卡                                       |
+| `get_kpi_summary`             | `from?` `to?`                                                                     | KPI 达成率                                     |
+| `get_agenda`                  | `date?`                                                                           | 某天日程（默认今天）                           |
+| `get_context_pack`            | `range?`                                                                          | 上下文包                                       |
+| `search`                      | `q` `limit?`                                                                      | 全局搜索（任务/目标/收件箱/导图标题与节点）    |
+| `list_courses`                | `includeArchived?`                                                                | 课程 + 权重合计 + 本周周次 / 是否缺作业        |
+| `create_course`               | `name` `code?` `teacher?` `credits?` `semesterStart?` `weeklyHomework?` `goalId?` | 建课程                                         |
+| `update_course`               | `courseId?`/`course?` + 任意字段                                                  | 改课程（可归档）                               |
+| `add_assessment`              | `courseId?`/`course?` `title` `kind?` `weight?` `date?` `note?`                   | 加考核项，**自动建 Task**                      |
+| `add_assignment`              | `courseId?`/`course?` `title` `weekNo?` `date?`                                   | 记一次每周作业，自动建 Task                    |
+| `get_course_plan`             | `courseId?`/`course?`                                                             | 完整考核计划 + 占分构成 + 作业历史 + 缺记的周  |
+| `set_semester_start`          | `date` `courseId?`                                                                | 设置学期第 1 周周一（全局或单门课）            |
+| `list_mind_maps`              | `goalId?` `limit?`                                                                | 导图列表 + 节点数                              |
+| `get_mind_map`                | `id` `includePositions?`                                                          | 导图与全部节点（先序、带层级）                 |
+| `create_mind_map`             | `title` `goalId?` `rootText?`                                                     | 新建导图并自动建根节点                         |
+| `update_mind_map`             | `id` `title?` `goalId?`                                                           | 改标题 / 关联目标                              |
+| `delete_mind_map`             | `id`                                                                              | 删除导图与全部节点                             |
+| `create_mind_node`            | `mapId` `parentId?` `text` + 任意节点字段                                         | 新建节点（根/子节点）                          |
+| `update_mind_node`            | `id` + 任意节点字段                                                               | 改文字/备注/用时/颜色/收起/固定/移动/重挂/翻侧 |
+| `delete_mind_node`            | `id`                                                                              | 删除节点及其子树                               |
+| `convert_mind_node_to_task`   | `id`                                                                              | 导图节点转任务（Q2，沿用目标）                 |
+| `generate_mind_map_from_goal` | `goalId`                                                                          | 从目标生成导图（根 + 最多 12 个任务）          |
 
 **课程工具的宽松约定**（为了让「把 PPT 拍照发给 AI」这条路走得通）：
 
@@ -301,7 +311,7 @@ AI 输出建议 → 用户确认 → 用 `triage_inbox` 批量写入（或手动
 ```
 
 - 端点：`GET /api/v1/ai/chat/config`（非敏感配置 + 预设元数据）、`POST /api/v1/ai/chat`（需 session 的 `write` scope；受 `protectedApi` 的 CSRF 校验保护）。
-- **操作范围只在平台内部**：模型工具清单直接由 `listMcpTools()` 生成（26 个工具），执行一律经 `callMcpTool`；浏览器不直连模型厂商，密钥不进前端、不进响应、不进日志。
+- **操作范围只在平台内部**：模型工具清单直接由 `listMcpTools()` 生成（当前 36 个工具，含思维导图），执行一律经 `callMcpTool`；浏览器不直连模型厂商，密钥不进前端、不进响应、不进日志。
 - **只读预设双重收紧**：「今日安排」既不向模型暴露写工具，又用 `scopes: ["read"]` 调 `callMcpTool`；即使模型硬调 `create_task` 也会被拒并作为工具错误回填。
 - **系统提示词分节**（参考 DeepSeek Harness 的组装方式）：固定身份与边界 → 工具使用规则 → 决策规则 → 回复风格 → 当前预设指令 → 动态运行时上下文（当前时间、时区、星期）→ 工具清单。提示词只在服务端，`GET config` 只回预设 id/名称/描述。
 - **图片**：用户消息可带 data URL 图片（最多 4 张、请求体 JSON ≤ 900KB；前端先用 canvas 压到长边 ≤1600px / JPEG 0.82 并按预算降档）。厂商报「不支持图片」时翻译成清晰提示；DeepSeek 官方 `deepseek-chat` 目前不支持图片。

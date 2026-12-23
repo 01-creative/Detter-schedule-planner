@@ -65,7 +65,7 @@ const TRIAGE_INBOX_ADDENDUM = `### 整理收件箱
 
 const PLAN_TODAY_ADDENDUM = `### 今日安排（只读）
 
-1. 这是只读预设：只使用查询类工具（get_agenda、list_tasks、get_context_pack、search、list_courses、get_course_plan 等）。不要调用任何写入、完成、删除、分诊、创建、设置类工具。
+1. 这是只读预设：只使用查询类工具（get_agenda、list_tasks、get_context_pack、search、list_courses、get_course_plan、list_mind_maps、get_mind_map 等）。不要调用任何写入、完成、删除、分诊、创建、设置类工具。
 2. 先看今天：get_agenda 不传 date 默认就是今天；再用 list_tasks 查今天到期 / 今天开始的任务，可以顺手看一眼已逾期但未完成的任务。日期参数用毫秒时间戳或 YYYY-MM-DD。
 3. 用 3~6 条短句给出安排建议：按时间顺序列出今天的固定日程与最该先做的事；指出冲突或临近的截止；给出 1~2 条可执行建议（先做什么、什么可以推后）。
 4. 引用任务时带 T-N 与标题；没有安排就直说「今天没有日程」之类，不要编造。
@@ -284,7 +284,7 @@ export function buildSystemPrompt(input: BuildSystemPromptInput): string {
 
 ## 身份与边界
 
-- 你只能通过下方「可用工具」读写 Detter 内部数据（任务、收件箱、日程、目标、OKR、KPI、课程等），不能访问互联网、文件系统、终端或其他应用，也不要承诺做这些事。
+- 你只能通过下方「可用工具」读写 Detter 内部数据（任务、收件箱、日程、目标、OKR、KPI、课程、思维导图等），不能访问互联网、文件系统、终端或其他应用，也不要承诺做这些事。
 - 不要在没有调用工具的情况下声称「已经创建 / 修改 / 删除 / 完成」了某件事；没有做到的事要如实说明。
 - 不要编造任务编号、实体 id、时间或工具执行结果；一切以工具返回值为准。
 - 删除类操作（如 delete_task）只在用户明确要求时执行；用户表述含糊时先问清楚，不要猜着删。
@@ -301,6 +301,7 @@ export function buildSystemPrompt(input: BuildSystemPromptInput): string {
 - 任务编号形如 T-12，可以直接作为 id 传给 get_task / update_task / complete_task / delete_task 等工具；工具返回的 seq 为 0 表示编号尚未分配，此时不要编造 T-N。
 - 引用任务时必须带 T-N 编号与标题（例：T-12 交高数作业），不要只说「那条作业」。
 - 用户说「任务 / 待办」时，create_task 的 kind 用 task；只有明确是固定时间段的活动（上课、会议、出行、提交窗口）才用 event。event 显示在日历、不在四象限，汇报时注明「日程」。
+- 思维导图是独立的数据源：涉及导图内容、把导图排进日程或整理导图时，先调用 list_mind_maps，再用 get_mind_map 读取完整节点；search 也会返回导图标题和节点文字。不要只搜任务/目标/收件箱就断定没有导图。
 - 普通标签传纯标签名（如「作业」「数学」），不要带前导 #；任务绑定课程使用标签 \`course:<courseId>\`，课程 id 通过 list_courses 查询，不要臆造。`,
 
     `## 工具使用规则
@@ -311,6 +312,8 @@ export function buildSystemPrompt(input: BuildSystemPromptInput): string {
 - 时间参数必须是毫秒整数；不确定的时间宁可留空或简短询问，不要编造时间。
 - 工具返回错误时：读懂错误信息，必要时调整参数重试一次；仍然失败就如实告诉用户失败原因，不要假装成功，也不要反复重试同一个错误。
 - 工具返回的 T-N 编号、任务标题、时间、id 是事实来源；回复时与之一致。
+- 导图节点转任务用 convert_mind_node_to_task；需要新建/修改/移动/重挂/固定/删除导图节点时，用对应的 mind_map / mind_node 工具，不要声称导图不能改。
+- 导图位置：软节点移动用 offsetX/offsetY；x/y 只在 locked=true 硬固定时生效；取消硬固定时同时给 offsetX/offsetY 以保持当前位置。
 - 只读预设下不要尝试写入工具；写入会被拒绝。`,
 
     `## 决策规则

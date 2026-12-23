@@ -5,6 +5,7 @@ import {
   GOAL_KINDS,
   GOAL_STATUSES,
   INBOX_STATUSES,
+  MIND_NODE_KINDS,
   OKR_PERIODS,
   TASK_KINDS,
   TASK_STATUSES,
@@ -21,7 +22,13 @@ import type { Db } from "../db/types";
 import { ApiError } from "../lib/errors";
 import { uuidv7 } from "../lib/ids";
 import { hasScope } from "../auth/middleware";
-import { createEntity, listPayloads, readPayload, updateEntity } from "../repo/crud";
+import {
+  createEntity,
+  listPayloads,
+  readPayload,
+  softDeleteEntity,
+  updateEntity,
+} from "../repo/crud";
 import { createdEntity, executeCommand as runCommand, findRow } from "../commands/executor";
 import {
   coursePlan,
@@ -187,6 +194,24 @@ function optionalIntArg(
   return parsed;
 }
 
+/** 允许 null 清空的整数参数（例如导图节点的计划用时）。 */
+function optionalNullableIntArg(
+  args: JsonObject,
+  key: string,
+  min: number,
+  max: number,
+): number | null | undefined {
+  if (!hasArg(args, key)) return undefined;
+  const value = args[key];
+  if (value === null) return null;
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    throw invalidParams(`参数 ${key} 必须是整数`);
+  }
+  const parsed = Math.trunc(value);
+  if (parsed < min || parsed > max) throw invalidParams(`参数 ${key} 取值范围 ${min}..${max}`);
+  return parsed;
+}
+
 function optionalBooleanArg(args: JsonObject, key: string): boolean | undefined {
   if (!hasArg(args, key)) return undefined;
   const value = args[key];
@@ -214,6 +239,16 @@ function optionalEnumArg<T extends string>(
     throw invalidParams(`参数 ${key} 取值必须是：${allowed.join(" / ")}`);
   }
   return value as T;
+}
+
+function optionalSideArg(args: JsonObject): 1 | -1 | null | undefined {
+  if (!hasArg(args, "side")) return undefined;
+  const value = args.side;
+  if (value === null) return null;
+  if (value !== 1 && value !== -1) {
+    throw invalidParams("参数 side 只能是 -1（左）、1（右）或 null");
+  }
+  return value;
 }
 
 function requireRecordArg(args: JsonObject, key: string): JsonObject {
@@ -776,12 +811,28 @@ async function handleSearch(ctx: McpCallContext, args: JsonObject): Promise<Tool
       ORDER BY captured_at DESC LIMIT ?`,
     [ctx.userId, pattern, limit],
   );
+  const mindMapRows = await ctx.db.all<{ payload: string }>(
+    `SELECT payload FROM mind_maps
+      WHERE user_id = ? AND deleted_at IS NULL AND json_extract(payload, '$.title') LIKE ? ESCAPE '\\'
+      ORDER BY updated_at DESC LIMIT ?`,
+    [ctx.userId, pattern, limit],
+  );
+  const mindNodeRows = await ctx.db.all<{ payload: string }>(
+    `SELECT payload FROM mind_nodes
+      WHERE user_id = ? AND deleted_at IS NULL
+        AND (json_extract(payload, '$.text') LIKE ? ESCAPE '\\'
+          OR json_extract(payload, '$.notes') LIKE ? ESCAPE '\\')
+      ORDER BY updated_at DESC LIMIT ?`,
+    [ctx.userId, pattern, pattern, limit],
+  );
 
   const parse = (rows: Array<{ payload: string }>): unknown[] =>
     rows.map((row) => JSON.parse(row.payload) as unknown);
   const tasks = parse(taskRows);
   const goals = parse(goalRows);
   const inbox = parse(inboxRows);
+  const mindMaps = parse(mindMapRows);
+  const mindNodes = parse(mindNodeRows);
 
   return {
     data: {
@@ -789,7 +840,15 @@ async function handleSearch(ctx: McpCallContext, args: JsonObject): Promise<Tool
       tasks,
       goals,
       inbox,
-      counts: { tasks: tasks.length, goals: goals.length, inbox: inbox.length },
+      mindMaps,
+      mindNodes,
+      counts: {
+        tasks: tasks.length,
+        goals: goals.length,
+        inbox: inbox.length,
+        mindMaps: mindMaps.length,
+        mindNodes: mindNodes.length,
+      },
     },
   };
 }
@@ -1066,6 +1125,716 @@ async function handleSetSemesterStart(ctx: McpCallContext, args: JsonObject): Pr
 }
 
 /* -------------------------------------------------------------------------- */
+/*                              工具实现：思维导图                              */
+/* -------------------------------------------------------------------------- */
+
+async function listAllMindNodes(ctx: McpCallContext, mapId?: string): Promise<JsonObject[]> {
+  const items: JsonObject[] = [];
+  let cursor: string | null | undefined;
+  for (let page = 0; page < 20; page += 1) {
+    const result = await listPayloads(ctx.db, "mindNode", ctx.userId, {
+      limit: 500,
+      cursor,
+      ...(mapId ? { query: { mapId } } : {}),
+    });
+    items.push(...(result.items as JsonObject[]));
+    cursor = result.nextCursor;
+    if (!cursor) break;
+  }
+  return items;
+}
+
+async function readMindMapOrThrow(ctx: McpCallContext, id: string): Promise<JsonObject> {
+  const map = await readPayload(ctx.db, "mindMap", ctx.userId, id);
+  if (!map) throw ApiError.notFound("思维导图不存在");
+  return map as JsonObject;
+}
+
+async function readMindNodeOrThrow(ctx: McpCallContext, id: string): Promise<JsonObject> {
+  const node = await readPayload(ctx.db, "mindNode", ctx.userId, id);
+  if (!node) throw ApiError.notFound("导图节点不存在");
+  return node as JsonObject;
+}
+
+async function readGoalOrThrow(ctx: McpCallContext, id: string): Promise<JsonObject> {
+  const goal = await readPayload(ctx.db, "goal", ctx.userId, id);
+  if (!goal) throw ApiError.notFound("目标不存在");
+  return goal as JsonObject;
+}
+
+async function validateMindNodeRef(
+  ctx: McpCallContext,
+  kind: string,
+  refId: string | null,
+): Promise<void> {
+  if (!refId || !["goal", "task", "kr"].includes(kind)) return;
+  const entity: "goal" | "task" | "kr" = kind === "goal" ? "goal" : kind === "task" ? "task" : "kr";
+  const found = await readPayload(ctx.db, entity, ctx.userId, refId);
+  if (!found) {
+    throw ApiError.notFound(
+      kind === "goal"
+        ? "关联目标不存在"
+        : kind === "task"
+          ? "关联任务不存在"
+          : "关联关键结果不存在",
+    );
+  }
+}
+
+function mindNodeView(
+  node: JsonObject,
+  depth: number,
+  childCount: number,
+  includePositions: boolean,
+): JsonObject {
+  const view: JsonObject = {
+    id: node.id,
+    parentId: node.parentId ?? null,
+    depth,
+    text: node.text ?? "",
+    kind: node.kind ?? "idea",
+    refId: node.refId ?? null,
+    notes: node.notes ?? "",
+    estimateMin: node.estimateMin ?? null,
+    color: node.color ?? null,
+    collapsed: Boolean(node.collapsed),
+    locked: Boolean(node.locked),
+    side: node.side ?? null,
+    sortIndex: node.sortIndex ?? 0,
+    childCount,
+    updatedAt: node.updatedAt ?? null,
+  };
+  if (includePositions) {
+    view.x = node.x ?? 0;
+    view.y = node.y ?? 0;
+    view.offsetX = node.offsetX ?? 0;
+    view.offsetY = node.offsetY ?? 0;
+    view.pinned = Boolean(node.pinned);
+  }
+  return view;
+}
+
+/** 按父级分组做先序遍历；遇到多根或环时也保证每个节点只出现一次。 */
+function buildMindNodeViews(nodes: JsonObject[], includePositions: boolean): JsonObject[] {
+  const byId = new Map<string, JsonObject>();
+  for (const node of nodes) {
+    if (typeof node.id === "string") byId.set(node.id, node);
+  }
+  const children = new Map<string | null, JsonObject[]>();
+  for (const node of nodes) {
+    const parent =
+      typeof node.parentId === "string" && byId.has(node.parentId) ? node.parentId : null;
+    const list = children.get(parent) ?? [];
+    list.push(node);
+    children.set(parent, list);
+  }
+  const compare = (a: JsonObject, b: JsonObject): number => {
+    const sort = Number(a.sortIndex ?? 0) - Number(b.sortIndex ?? 0);
+    if (sort !== 0) return sort;
+    const created = Number(a.createdAt ?? 0) - Number(b.createdAt ?? 0);
+    if (created !== 0) return created;
+    return String(a.id ?? "").localeCompare(String(b.id ?? ""));
+  };
+  for (const list of children.values()) list.sort(compare);
+
+  const out: JsonObject[] = [];
+  const seen = new Set<string>();
+  const visit = (node: JsonObject, depth: number): void => {
+    const id = typeof node.id === "string" ? node.id : "";
+    if (!id || seen.has(id)) return;
+    seen.add(id);
+    const kids = children.get(id) ?? [];
+    out.push(mindNodeView(node, depth, kids.length, includePositions));
+    for (const child of kids) visit(child, depth + 1);
+  };
+  for (const root of children.get(null) ?? []) visit(root, 0);
+  for (const node of [...nodes].sort(compare)) visit(node, 0);
+  return out;
+}
+
+/**
+ * 页面新建子/兄弟节点或翻侧后会把直接子节点对齐到父节点的软偏移。
+ * MCP 没有画布层，这里用同一份数据结构补上这一步；硬固定/旧 pinned 节点保持不动。
+ */
+async function alignMindChildrenOffsets(
+  ctx: McpCallContext,
+  mapId: string,
+  parent: JsonObject,
+): Promise<void> {
+  if (parent.locked === true || parent.pinned === true) return;
+  const nodes = await listAllMindNodes(ctx, mapId);
+  const parentId = typeof parent.id === "string" ? parent.id : "";
+  if (!parentId) return;
+  const childrenByParent = new Map<string, JsonObject[]>();
+  for (const node of nodes) {
+    if (typeof node.parentId !== "string") continue;
+    const list = childrenByParent.get(node.parentId) ?? [];
+    list.push(node);
+    childrenByParent.set(node.parentId, list);
+  }
+  const parentOffsetX = Number(parent.offsetX ?? 0);
+  const parentOffsetY = Number(parent.offsetY ?? 0);
+  const moves: JsonObject[] = [];
+  const seen = new Set<string>();
+  for (const child of childrenByParent.get(parentId) ?? []) {
+    if (child.locked === true || child.pinned === true) continue;
+    const childId = typeof child.id === "string" ? child.id : "";
+    if (!childId) continue;
+    const dx = parentOffsetX - Number(child.offsetX ?? 0);
+    const dy = parentOffsetY - Number(child.offsetY ?? 0);
+    if (dx === 0 && dy === 0) continue;
+    const stack = [childId];
+    while (stack.length > 0) {
+      const currentId = stack.pop() as string;
+      if (seen.has(currentId)) continue;
+      const current = nodes.find((node) => node.id === currentId);
+      if (!current || current.locked === true || current.pinned === true) continue;
+      seen.add(currentId);
+      moves.push({
+        id: currentId,
+        x: Number(current.x ?? 0),
+        y: Number(current.y ?? 0),
+        pinned: false,
+        locked: false,
+        offsetX: Number(current.offsetX ?? 0) + dx,
+        offsetY: Number(current.offsetY ?? 0) + dy,
+      });
+      for (const grandchild of childrenByParent.get(currentId) ?? []) {
+        if (typeof grandchild.id === "string") stack.push(grandchild.id);
+      }
+    }
+  }
+  if (moves.length === 0) return;
+  await runCommand(commandContext(ctx), "mindmap.move-nodes", { mapId, moves });
+}
+
+async function handleListMindMaps(ctx: McpCallContext, args: JsonObject): Promise<ToolOutcome> {
+  const goalId = optionalStringArg(args, "goalId", 200);
+  const limit = optionalIntArg(args, "limit", 1, 200) ?? 100;
+  const query: Record<string, string | undefined> = {};
+  if (goalId) query.goalId = goalId;
+  const { items } = await listPayloads(ctx.db, "mindMap", ctx.userId, { limit, query });
+  const allNodes = await listAllMindNodes(ctx);
+  const counts = new Map<string, number>();
+  for (const node of allNodes) {
+    const mapId = typeof node.mapId === "string" ? node.mapId : "";
+    if (mapId) counts.set(mapId, (counts.get(mapId) ?? 0) + 1);
+  }
+  const maps = (items as JsonObject[]).map((map) => ({
+    ...map,
+    nodeCount: counts.get(String(map.id)) ?? 0,
+  }));
+  return { data: { items: maps, count: maps.length } };
+}
+
+async function handleGetMindMap(ctx: McpCallContext, args: JsonObject): Promise<ToolOutcome> {
+  const id = requireStringArg(args, "id", 200);
+  const includePositions = optionalBooleanArg(args, "includePositions") ?? false;
+  const map = await readMindMapOrThrow(ctx, id);
+  const nodes = await listAllMindNodes(ctx, id);
+  const views = buildMindNodeViews(nodes, includePositions);
+  return { data: { map, nodes: views, count: views.length } };
+}
+
+async function handleCreateMindMap(ctx: McpCallContext, args: JsonObject): Promise<ToolOutcome> {
+  const title = requireStringArg(args, "title", 200);
+  const goalId = optionalStringArg(args, "goalId", 200);
+  const rootText = optionalStringArg(args, "rootText", 500);
+  const goal = goalId ? await readGoalOrThrow(ctx, goalId) : null;
+  const map = await createEntity(ctx.db, "mindMap", ctx.userId, {
+    input: { title, goalId: goalId ?? null },
+    deviceId: "",
+    now: ctx.now,
+  });
+  const text =
+    rootText !== undefined && rootText !== null && rootText.trim().length > 0
+      ? rootText.trim()
+      : goal
+        ? String(goal.title ?? title)
+        : title;
+  const root = await createEntity(ctx.db, "mindNode", ctx.userId, {
+    input: {
+      mapId: map.id,
+      parentId: null,
+      text,
+      kind: goal ? "goal" : "idea",
+      refId: goal ? goalId : null,
+      sortIndex: 0,
+    },
+    deviceId: "",
+    now: ctx.now,
+  });
+  return {
+    data: { map, root },
+    audit: { entity: "mindMap", entityId: asRecordId(map), extra: { title } },
+  };
+}
+
+async function handleUpdateMindMap(ctx: McpCallContext, args: JsonObject): Promise<ToolOutcome> {
+  const id = requireStringArg(args, "id", 200);
+  const patch: JsonObject = {};
+  const title = optionalStringArg(args, "title", 200);
+  if (title !== undefined) {
+    if (title === null || title.trim().length === 0) {
+      throw invalidParams("参数 title 不能为空");
+    }
+    patch.title = title.trim();
+  }
+  const goalId = optionalStringArg(args, "goalId", 200);
+  if (goalId !== undefined) {
+    if (goalId !== null) await readGoalOrThrow(ctx, goalId);
+    patch.goalId = goalId;
+  }
+  if (Object.keys(patch).length === 0) {
+    throw invalidParams("update_mind_map 至少要提供一个要修改的字段");
+  }
+  const map = await updateEntity(ctx.db, "mindMap", ctx.userId, id, patch, ctx.now);
+  if (!map) throw ApiError.notFound("思维导图不存在");
+  return { data: map, audit: { entity: "mindMap", entityId: id } };
+}
+
+async function handleDeleteMindMap(ctx: McpCallContext, args: JsonObject): Promise<ToolOutcome> {
+  const id = requireStringArg(args, "id", 200);
+  await readMindMapOrThrow(ctx, id);
+  const nodes = await listAllMindNodes(ctx, id);
+  for (const node of nodes) {
+    const nodeId = asRecordId(node);
+    if (nodeId) await softDeleteEntity(ctx.db, "mindNode", ctx.userId, nodeId, ctx.now);
+  }
+  const map = await softDeleteEntity(ctx.db, "mindMap", ctx.userId, id, ctx.now);
+  return {
+    data: {
+      id,
+      deletedAt: map?.deletedAt ?? ctx.now,
+      deletedNodes: nodes.length,
+    },
+    audit: { entity: "mindMap", entityId: id },
+  };
+}
+
+async function handleCreateMindNode(ctx: McpCallContext, args: JsonObject): Promise<ToolOutcome> {
+  const mapId = requireStringArg(args, "mapId", 200);
+  await readMindMapOrThrow(ctx, mapId);
+  const text = requireStringArg(args, "text", 500);
+  const parentArg = optionalStringArg(args, "parentId", 200);
+  const nodes = await listAllMindNodes(ctx, mapId);
+
+  let parentId: string | null;
+  if (parentArg === undefined || parentArg === null) {
+    parentId = null;
+    if (nodes.some((node) => node.parentId === null || node.parentId === undefined)) {
+      throw invalidParams("这张导图已经有根节点；新建子节点请传 parentId");
+    }
+  } else {
+    parentId = parentArg;
+    if (!nodes.some((node) => node.id === parentId)) {
+      throw invalidParams("父节点不在当前导图中");
+    }
+  }
+
+  const kind = optionalEnumArg(args, "kind", MIND_NODE_KINDS) ?? "idea";
+  const refId = optionalStringArg(args, "refId", 200) ?? null;
+  await validateMindNodeRef(ctx, kind, refId);
+
+  const sideArg = optionalSideArg(args);
+  const autoSide = sideArg === undefined || sideArg === null;
+  let side: 1 | -1 | null = sideArg === undefined ? null : sideArg;
+  if (parentId === null) {
+    side = null;
+  } else if (autoSide) {
+    const root = nodes.find((node) => node.parentId === null || node.parentId === undefined);
+    if (root && parentId === root.id) {
+      let right = 0;
+      let left = 0;
+      for (const child of nodes.filter((node) => node.parentId === root.id)) {
+        const childSide =
+          child.side === 1 || child.side === -1
+            ? child.side
+            : Number(child.sortIndex ?? 0) % 2 === 0
+              ? 1
+              : -1;
+        if (childSide === 1) right += 1;
+        else left += 1;
+      }
+      side = right <= left ? 1 : -1;
+    }
+  }
+
+  const sortArg = optionalFloatArg(args, "sortIndex");
+  if (sortArg === null) throw invalidParams("参数 sortIndex 必须是数字");
+  let sortIndex = sortArg;
+  if (sortIndex === undefined) {
+    const siblings = nodes.filter((node) => (node.parentId ?? null) === parentId);
+    sortIndex =
+      siblings.length === 0
+        ? 0
+        : Math.max(...siblings.map((node) => Number(node.sortIndex ?? 0))) + 1;
+  }
+
+  const locked = optionalBooleanArg(args, "locked") ?? false;
+  const xArg = optionalFloatArg(args, "x");
+  const yArg = optionalFloatArg(args, "y");
+  if (xArg === null || yArg === null) {
+    throw invalidParams("参数 x/y 必须是数字");
+  }
+  if (locked && (xArg === undefined || yArg === undefined)) {
+    throw invalidParams("locked=true 时需要同时提供 x 和 y 作为固定坐标");
+  }
+  if (!locked && (xArg !== undefined || yArg !== undefined)) {
+    throw invalidParams("x/y 只在 locked=true 时生效；软节点请用 offsetX/offsetY");
+  }
+  const node = await createEntity(ctx.db, "mindNode", ctx.userId, {
+    input: {
+      mapId,
+      parentId,
+      text,
+      kind,
+      refId,
+      side,
+      sortIndex,
+      notes: optionalStringArg(args, "notes", 20_000) ?? "",
+      estimateMin: optionalNullableIntArg(args, "estimateMin", 0, 100_000) ?? null,
+      color: optionalStringArg(args, "color", 50) ?? null,
+      collapsed: optionalBooleanArg(args, "collapsed") ?? false,
+      locked,
+      pinned: locked,
+      x: xArg ?? 0,
+      y: yArg ?? 0,
+      offsetX: optionalFloatArg(args, "offsetX") ?? 0,
+      offsetY: optionalFloatArg(args, "offsetY") ?? 0,
+    },
+    deviceId: "",
+    now: ctx.now,
+  });
+  if (parentId !== null) {
+    const parent = nodes.find((item) => item.id === parentId);
+    if (parent) {
+      try {
+        await alignMindChildrenOffsets(ctx, mapId, parent);
+      } catch {
+        // 位置已写入；对齐失败不把整个创建操作判失败
+      }
+    }
+  }
+  return {
+    data: node,
+    audit: { entity: "mindNode", entityId: asRecordId(node), extra: { mapId, text } },
+  };
+}
+
+async function handleUpdateMindNode(ctx: McpCallContext, args: JsonObject): Promise<ToolOutcome> {
+  const id = requireStringArg(args, "id", 200);
+  const current = await readMindNodeOrThrow(ctx, id);
+  const mapId = String(current.mapId ?? "");
+  const nodes = await listAllMindNodes(ctx, mapId);
+  const patch: JsonObject = {};
+
+  const text = optionalStringArg(args, "text", 500);
+  if (text !== undefined) {
+    if (text === null || text.trim().length === 0) {
+      throw invalidParams("参数 text 不能为空");
+    }
+    patch.text = text.trim();
+  }
+  const notes = optionalStringArg(args, "notes", 20_000);
+  if (notes !== undefined) patch.notes = notes ?? "";
+  const estimateMin = optionalNullableIntArg(args, "estimateMin", 0, 100_000);
+  if (estimateMin !== undefined) patch.estimateMin = estimateMin;
+  const color = optionalStringArg(args, "color", 50);
+  if (color !== undefined) patch.color = color;
+  const collapsed = optionalBooleanArg(args, "collapsed");
+  if (collapsed !== undefined) patch.collapsed = collapsed;
+
+  const kindArg = optionalEnumArg(args, "kind", MIND_NODE_KINDS);
+  const refProvided = hasArg(args, "refId");
+  const refArg = optionalStringArg(args, "refId", 200);
+  if (kindArg !== undefined) patch.kind = kindArg;
+  if (refProvided) patch.refId = refArg ?? null;
+  if (kindArg !== undefined && !refProvided && (kindArg === "idea" || kindArg === "note")) {
+    patch.refId = null;
+  }
+  const finalKind = kindArg ?? (typeof current.kind === "string" ? current.kind : "idea");
+  const finalRef = refProvided
+    ? (refArg ?? null)
+    : patch.refId !== undefined
+      ? patch.refId
+      : (current.refId ?? null);
+  if (typeof finalRef === "string") await validateMindNodeRef(ctx, finalKind, finalRef);
+
+  const parentArg = optionalStringArg(args, "parentId", 200);
+  const sortArg = optionalFloatArg(args, "sortIndex");
+  if (parentArg !== undefined) {
+    if (parentArg === null) {
+      if (
+        nodes.some(
+          (node) => node.id !== id && (node.parentId === null || node.parentId === undefined),
+        )
+      ) {
+        throw invalidParams("这张导图已经有根节点");
+      }
+      patch.parentId = null;
+      if (sortArg === undefined) patch.sortIndex = 0;
+    } else {
+      if (parentArg === id) throw invalidParams("不能把节点挂到自己下面");
+      if (!nodes.some((node) => node.id === parentArg)) {
+        throw invalidParams("父节点不在当前导图中");
+      }
+      const childrenByParent = new Map<string, string[]>();
+      for (const node of nodes) {
+        if (typeof node.parentId !== "string") continue;
+        const list = childrenByParent.get(node.parentId) ?? [];
+        list.push(String(node.id));
+        childrenByParent.set(node.parentId, list);
+      }
+      const descendants = new Set<string>();
+      const stack = [id];
+      while (stack.length > 0) {
+        const currentId = stack.pop() as string;
+        for (const childId of childrenByParent.get(currentId) ?? []) {
+          if (!descendants.has(childId)) {
+            descendants.add(childId);
+            stack.push(childId);
+          }
+        }
+      }
+      if (descendants.has(parentArg)) {
+        throw invalidParams("不能把节点挂到自己的子树下面");
+      }
+      patch.parentId = parentArg;
+      if (sortArg === undefined) {
+        const siblings = nodes.filter((node) => node.id !== id && node.parentId === parentArg);
+        patch.sortIndex =
+          siblings.length === 0
+            ? 0
+            : Math.max(...siblings.map((node) => Number(node.sortIndex ?? 0))) + 1;
+      }
+    }
+  }
+  if (sortArg !== undefined) {
+    if (sortArg === null) throw invalidParams("参数 sortIndex 必须是数字");
+    patch.sortIndex = sortArg;
+  }
+  const sideArg = optionalSideArg(args);
+  if (sideArg !== undefined) patch.side = sideArg;
+  const sideChanged = sideArg !== undefined && sideArg !== current.side;
+
+  const locked = optionalBooleanArg(args, "locked");
+  const xArg = optionalFloatArg(args, "x");
+  const yArg = optionalFloatArg(args, "y");
+  const offsetXArg = optionalFloatArg(args, "offsetX");
+  const offsetYArg = optionalFloatArg(args, "offsetY");
+  if (xArg === null || yArg === null || offsetXArg === null || offsetYArg === null) {
+    throw invalidParams("参数 x/y/offsetX/offsetY 必须是数字");
+  }
+  const finalLocked = locked ?? current.locked === true;
+  if ((xArg !== undefined || yArg !== undefined) && finalLocked !== true) {
+    throw invalidParams("x/y 只在 locked=true 时生效；软节点请用 offsetX/offsetY");
+  }
+  if (locked !== undefined) {
+    if (locked && current.locked !== true) {
+      if (xArg === undefined || yArg === undefined) {
+        throw invalidParams("locked=true 时需要同时提供 x 和 y 作为固定坐标");
+      }
+    }
+    if (!locked && current.locked === true) {
+      if (offsetXArg === undefined || offsetYArg === undefined) {
+        throw invalidParams(
+          "取消硬固定会回到自动布局位置；如需保持当前位置，请同时提供 offsetX 和 offsetY",
+        );
+      }
+    }
+    patch.locked = locked;
+    patch.pinned = locked;
+  }
+  if (xArg !== undefined) patch.x = xArg;
+  if (yArg !== undefined) patch.y = yArg;
+  if (offsetXArg !== undefined) patch.offsetX = offsetXArg;
+  if (offsetYArg !== undefined) patch.offsetY = offsetYArg;
+  if (Object.keys(patch).length === 0) {
+    throw invalidParams("update_mind_node 至少要提供一个要修改的字段");
+  }
+
+  const node = await updateEntity(ctx.db, "mindNode", ctx.userId, id, patch, ctx.now);
+  if (!node) throw ApiError.notFound("导图节点不存在");
+  if (sideChanged) {
+    try {
+      await alignMindChildrenOffsets(ctx, mapId, node);
+    } catch {
+      // 节点本身已更新；对齐失败不回滚整个修改
+    }
+  }
+  return { data: node, audit: { entity: "mindNode", entityId: id } };
+}
+
+async function handleDeleteMindNode(ctx: McpCallContext, args: JsonObject): Promise<ToolOutcome> {
+  const id = requireStringArg(args, "id", 200);
+  const node = await readMindNodeOrThrow(ctx, id);
+  const mapId = String(node.mapId ?? "");
+  const nodes = await listAllMindNodes(ctx, mapId);
+  const childrenByParent = new Map<string, string[]>();
+  for (const item of nodes) {
+    if (typeof item.parentId !== "string") continue;
+    const list = childrenByParent.get(item.parentId) ?? [];
+    list.push(String(item.id));
+    childrenByParent.set(item.parentId, list);
+  }
+  const deletedIds: string[] = [];
+  const seen = new Set<string>();
+  const stack = [id];
+  while (stack.length > 0) {
+    const currentId = stack.pop() as string;
+    if (seen.has(currentId)) continue;
+    seen.add(currentId);
+    deletedIds.push(currentId);
+    for (const childId of childrenByParent.get(currentId) ?? []) stack.push(childId);
+  }
+  for (const nodeId of deletedIds) {
+    await softDeleteEntity(ctx.db, "mindNode", ctx.userId, nodeId, ctx.now);
+  }
+  return {
+    data: { id, deletedCount: deletedIds.length, deletedIds },
+    audit: { entity: "mindNode", entityId: id, extra: { mapId } },
+  };
+}
+
+function resolveMindNodeGoalId(
+  map: JsonObject,
+  node: JsonObject,
+  nodes: JsonObject[],
+): string | null {
+  const byId = new Map<string, JsonObject>();
+  for (const item of nodes) {
+    if (typeof item.id === "string") byId.set(item.id, item);
+  }
+  const seen = new Set<string>();
+  let current: JsonObject | undefined = node;
+  while (current) {
+    const currentId = typeof current.id === "string" ? current.id : "";
+    if (currentId && seen.has(currentId)) break;
+    if (currentId) seen.add(currentId);
+    if (current.kind === "goal" && typeof current.refId === "string" && current.refId) {
+      return current.refId;
+    }
+    const parentId: string | null = typeof current.parentId === "string" ? current.parentId : null;
+    current = parentId ? byId.get(parentId) : undefined;
+  }
+  return typeof map.goalId === "string" ? map.goalId : null;
+}
+
+async function handleConvertMindNodeToTask(
+  ctx: McpCallContext,
+  args: JsonObject,
+): Promise<ToolOutcome> {
+  const id = requireStringArg(args, "id", 200);
+  const node = await readMindNodeOrThrow(ctx, id);
+  if (node.kind === "task" && typeof node.refId === "string") {
+    const existing = await readPayload(ctx.db, "task", ctx.userId, node.refId);
+    if (existing) throw invalidParams("该节点已经关联任务");
+  }
+  const mapId = String(node.mapId ?? "");
+  const map = await readMindMapOrThrow(ctx, mapId);
+  const nodes = await listAllMindNodes(ctx, mapId);
+  const goalId = resolveMindNodeGoalId(map, node, nodes);
+  const title = (
+    typeof node.text === "string" && node.text.trim().length > 0 ? node.text.trim() : "未命名任务"
+  ).slice(0, 500);
+  const result = await runCommand(commandContext(ctx), "task.create", {
+    title,
+    quadrant: 2,
+    manualQuadrant: true,
+    goalId,
+    source: "goal",
+  });
+  const task = findRow(result, "task")?.payload;
+  if (!task) throw new Error("task.create 没有产出任务");
+  const taskId = asRecordId(task);
+  const updated = await updateEntity(
+    ctx.db,
+    "mindNode",
+    ctx.userId,
+    id,
+    { kind: "task", refId: taskId },
+    ctx.now,
+  );
+  return {
+    data: { task, node: updated },
+    audit: { entity: "task", entityId: taskId, extra: { nodeId: id } },
+  };
+}
+
+async function handleGenerateMindMapFromGoal(
+  ctx: McpCallContext,
+  args: JsonObject,
+): Promise<ToolOutcome> {
+  const goalId = requireStringArg(args, "goalId", 200);
+  const goal = await readGoalOrThrow(ctx, goalId);
+  const tasks: JsonObject[] = [];
+  let cursor: string | null | undefined;
+  for (let page = 0; page < 20; page += 1) {
+    const result = await listPayloads(ctx.db, "task", ctx.userId, {
+      limit: 500,
+      cursor,
+      query: { goalId },
+    });
+    tasks.push(...(result.items as JsonObject[]));
+    cursor = result.nextCursor;
+    if (!cursor) break;
+  }
+  const picked = tasks
+    .filter((task) => task.status !== "dropped")
+    .sort((a, b) => {
+      const sort = Number(a.sortIndex ?? 0) - Number(b.sortIndex ?? 0);
+      if (sort !== 0) return sort;
+      return Number(a.createdAt ?? 0) - Number(b.createdAt ?? 0);
+    })
+    .slice(0, 12);
+
+  const title = String(goal.title ?? "思维导图").slice(0, 200);
+  const map = await createEntity(ctx.db, "mindMap", ctx.userId, {
+    input: { title, goalId },
+    deviceId: "",
+    now: ctx.now,
+  });
+  const root = await createEntity(ctx.db, "mindNode", ctx.userId, {
+    input: {
+      mapId: map.id,
+      parentId: null,
+      text: title,
+      kind: "goal",
+      refId: goalId,
+      sortIndex: 0,
+    },
+    deviceId: "",
+    now: ctx.now,
+  });
+  const children: JsonObject[] = [];
+  for (let index = 0; index < picked.length; index += 1) {
+    const task = picked[index] as JsonObject;
+    const child = await createEntity(ctx.db, "mindNode", ctx.userId, {
+      input: {
+        mapId: map.id,
+        parentId: root.id,
+        text: String(task.title ?? "未命名任务").slice(0, 500),
+        kind: "task",
+        refId: task.id,
+        sortIndex: index,
+      },
+      deviceId: "",
+      now: ctx.now,
+    });
+    children.push(child as JsonObject);
+  }
+  return {
+    data: { map, root, children },
+    audit: {
+      entity: "mindMap",
+      entityId: asRecordId(map),
+      extra: { goalId, children: children.length },
+    },
+  };
+}
+
+/* -------------------------------------------------------------------------- */
 /*                              工具清单 / 调用                                 */
 /* -------------------------------------------------------------------------- */
 
@@ -1076,12 +1845,31 @@ function schema(properties: Record<string, unknown>, required?: string[]): ToolI
 }
 
 const str = (description: string): Record<string, unknown> => ({ type: "string", description });
+const nullableStr = (description: string): Record<string, unknown> => ({
+  type: ["string", "null"],
+  description,
+});
 const num = (description: string): Record<string, unknown> => ({ type: "number", description });
 const int = (description: string, minimum?: number, maximum?: number): Record<string, unknown> => ({
   type: "integer",
   description,
   ...(minimum === undefined ? {} : { minimum }),
   ...(maximum === undefined ? {} : { maximum }),
+});
+const nullableInt = (
+  description: string,
+  minimum?: number,
+  maximum?: number,
+): Record<string, unknown> => ({
+  type: ["integer", "null"],
+  description,
+  ...(minimum === undefined ? {} : { minimum }),
+  ...(maximum === undefined ? {} : { maximum }),
+});
+const sideProp = (description: string): Record<string, unknown> => ({
+  type: ["integer", "null"],
+  enum: [-1, 1, null],
+  description,
 });
 const bool = (description: string): Record<string, unknown> => ({ type: "boolean", description });
 const strArray = (description: string): Record<string, unknown> => ({
@@ -1332,7 +2120,7 @@ export const MCP_TOOL_DEFS: McpToolDef[] = [
   {
     name: "get_context_pack",
     description:
-      "获取上下文包：区间内的任务、目标、OKR、KPI、番茄钟、收件箱与规则生成的 briefing。适合「帮我看看这周」这类整体分析。",
+      "获取上下文包：区间内的任务、目标、OKR、KPI、番茄钟、收件箱与规则生成的 briefing。适合「帮我看看这周」这类整体分析；思维导图内容请用 list_mind_maps / get_mind_map。",
     write: false,
     inputSchema: schema({
       range: oneOf(["today", "week", "month", "quarter"] as const, "区间，默认 week"),
@@ -1341,7 +2129,8 @@ export const MCP_TOOL_DEFS: McpToolDef[] = [
   },
   {
     name: "search",
-    description: "全局搜索任务标题/备注、目标标题、收件箱原文。",
+    description:
+      "全局搜索任务标题/备注、目标标题、收件箱原文、思维导图标题与节点文字/备注。搜到导图后可用 get_mind_map 读完整内容。",
     write: false,
     inputSchema: schema(
       {
@@ -1481,6 +2270,149 @@ export const MCP_TOOL_DEFS: McpToolDef[] = [
       ["date"],
     ),
     run: handleSetSemesterStart,
+  },
+  {
+    name: "list_mind_maps",
+    description:
+      "查询思维导图列表（按更新时间倒序），每张图带节点数。需要读取导图内容、把导图节点排进日程或整理导图时，先调用它拿到 map id。",
+    write: false,
+    inputSchema: schema({
+      goalId: str("按关联目标过滤"),
+      limit: int("最多返回多少张，默认 100", 1, 200),
+    }),
+    run: handleListMindMaps,
+  },
+  {
+    name: "get_mind_map",
+    description:
+      "读取一张思维导图及全部节点（先序、带 depth 与 parentId）。返回节点文本、备注、计划用时、颜色、收起/固定状态、关联目标/任务等；把导图内容拆成任务或日程前先调用它，不要因为任务/目标/收件箱里搜不到就断定没有导图。",
+    write: false,
+    inputSchema: schema(
+      {
+        id: str("思维导图 ID"),
+        includePositions: bool("是否返回 x/y/offset 坐标，默认 false"),
+      },
+      ["id"],
+    ),
+    run: handleGetMindMap,
+  },
+  {
+    name: "create_mind_map",
+    description:
+      "新建一张思维导图并自动创建一个根节点。title 是导图标题；rootText 是根节点文字，默认用目标标题（传 goalId 时）或导图标题。",
+    write: true,
+    inputSchema: schema(
+      {
+        title: str("导图标题，必填"),
+        goalId: nullableStr("关联目标 ID，null 表示不关联"),
+        rootText: str("根节点文字（可选）"),
+      },
+      ["title"],
+    ),
+    run: handleCreateMindMap,
+  },
+  {
+    name: "update_mind_map",
+    description: "修改思维导图标题或关联目标。只传要改的字段；goalId 传 null 可取消关联。",
+    write: true,
+    inputSchema: schema(
+      {
+        id: str("思维导图 ID"),
+        title: str("新标题"),
+        goalId: nullableStr("关联目标 ID，null 表示取消关联"),
+      },
+      ["id"],
+    ),
+    run: handleUpdateMindMap,
+  },
+  {
+    name: "delete_mind_map",
+    description: "软删除整张思维导图及其全部节点（保留变更记录，可被同步恢复）。",
+    write: true,
+    inputSchema: schema({ id: str("思维导图 ID") }, ["id"]),
+    run: handleDeleteMindMap,
+  },
+  {
+    name: "create_mind_node",
+    description:
+      "在思维导图中新建节点。parentId 为空时创建根节点（一张图只能有一个根）；传 parentId 时挂到该节点下。不传 sortIndex 会排在末尾；根节点的直接子节点不传 side 或传 null 时自动左右分配。创建后会把同级分支对齐到父节点偏移（与页面新建一致）。x/y 只在 locked=true 时生效；软偏移用 offsetX/offsetY。",
+    write: true,
+    inputSchema: schema(
+      {
+        mapId: str("思维导图 ID"),
+        parentId: nullableStr("父节点 ID；null 或省略表示创建根节点"),
+        text: str("节点文字，必填"),
+        kind: oneOf(
+          MIND_NODE_KINDS,
+          "节点类型：idea=想法，goal=目标，task=任务，kr=关键结果，note=备注",
+        ),
+        refId: nullableStr("kind=goal/task/kr 时关联的实体 ID"),
+        sortIndex: num("同级排序（可选）"),
+        side: sideProp("根节点直接子节点的左右侧：-1 左，1 右；null 或省略自动分配"),
+        notes: str("备注"),
+        estimateMin: nullableInt("计划用时（分钟）", 0, 100_000),
+        color: nullableStr("颜色"),
+        collapsed: bool("是否收起子节点"),
+        locked: bool("是否硬固定位置；true 时必须同时给 x/y"),
+        x: num("硬固定时的绝对 X 坐标；只在 locked=true 时生效"),
+        y: num("硬固定时的绝对 Y 坐标；只在 locked=true 时生效"),
+        offsetX: num("相对自动布局位置的 X 偏移"),
+        offsetY: num("相对自动布局位置的 Y 偏移"),
+      },
+      ["mapId", "text"],
+    ),
+    run: handleCreateMindNode,
+  },
+  {
+    name: "update_mind_node",
+    description:
+      "修改导图节点，或移动/重挂/翻转/固定节点。只传要改的字段。改 parentId 会重挂（不能挂到自己或自己的子树下）；重挂时如需控制落点，请同时给 side 与 offsetX/offsetY。改 side 会翻转左右侧并重新对齐子节点；locked=true 需要同时给 x/y 作为硬固定坐标；软移动用 offsetX/offsetY，x/y 只在硬固定时生效；取消固定时请同时给 offsetX/offsetY 以保持当前位置。",
+    write: true,
+    inputSchema: schema(
+      {
+        id: str("节点 ID"),
+        text: str("新文字"),
+        parentId: nullableStr("新的父节点 ID；null 表示设为根节点（仅当图里还没有别的根）"),
+        kind: oneOf(MIND_NODE_KINDS, "节点类型"),
+        refId: nullableStr("关联实体 ID，null 表示取消关联"),
+        sortIndex: num("同级排序"),
+        side: sideProp("左右侧：-1 左，1 右，null 自动"),
+        notes: str("备注，传 null 或空串清空"),
+        estimateMin: nullableInt("计划用时（分钟），null 清空", 0, 100_000),
+        color: nullableStr("颜色，null 清空"),
+        collapsed: bool("是否收起子节点"),
+        locked: bool("是否硬固定；true 时需要同时给 x/y"),
+        x: num("绝对 X 坐标；只在 locked=true 时生效"),
+        y: num("绝对 Y 坐标；只在 locked=true 时生效"),
+        offsetX: num("相对自动布局位置的 X 偏移"),
+        offsetY: num("相对自动布局位置的 Y 偏移"),
+      },
+      ["id"],
+    ),
+    run: handleUpdateMindNode,
+  },
+  {
+    name: "delete_mind_node",
+    description: "软删除导图节点及其整棵子树。",
+    write: true,
+    inputSchema: schema({ id: str("节点 ID") }, ["id"]),
+    run: handleDeleteMindNode,
+  },
+  {
+    name: "convert_mind_node_to_task",
+    description:
+      "把导图节点转成任务（默认进 Q2，沿用节点或所属导图的目标），并把节点标记为关联该任务。已关联任务的节点会拒绝重复转换。",
+    write: true,
+    inputSchema: schema({ id: str("节点 ID") }, ["id"]),
+    run: handleConvertMindNodeToTask,
+  },
+  {
+    name: "generate_mind_map_from_goal",
+    description:
+      "按目标生成思维导图：根节点是该目标，第一层是该目标下最多 12 个任务（与页面「从目标生成」一致）。",
+    write: true,
+    inputSchema: schema({ goalId: str("目标 ID") }, ["goalId"]),
+    run: handleGenerateMindMapFromGoal,
   },
 ];
 

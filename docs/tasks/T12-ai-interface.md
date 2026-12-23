@@ -7,7 +7,7 @@
 
 1. 在设置页管理 API Key（创建/吊销/看使用时间）。
 2. 所有实体都有对外的 REST v1（复用 T01 的 CRUD）。
-3. 一个可用的 MCP server（JSON-RPC over HTTP），暴露 19 个工具。
+3. 一个可用的 MCP server（JSON-RPC over HTTP），暴露 MCP_TOOLS 中的全部工具（当前 36 个，含思维导图）。
 4. 上下文包（Markdown / JSON）与导出（JSON / Markdown / ICS）。
 
 ## 1. 前置
@@ -33,19 +33,19 @@
   - 列表 + 「新建密钥」（名字、scope 多选、有效期）
   - 创建成功后弹出一次性展示框：明文 + `复制` + 「我已保存」
   - 每条显示「最后使用：3 小时前」，醒目的「吊销」
-  - 顶部一段说明：*建议给 AI 用 read+write，不要 admin*
+  - 顶部一段说明：_建议给 AI 用 read+write，不要 admin_
 
 ## 4. REST v1
 
 直接复用 T01 的通用 CRUD（`/tasks`、`/goals` …），本任务只补充：
 
-| 端点 | 说明 |
-| --- | --- |
-| `POST /capture` | 文本 → 解析 → 落 inbox，返回 `{inboxId, draft, suggestions}` |
-| `GET /context/pack` | 上下文包（`range` + `format`） |
-| `GET /export/json` | 全量导出（`detter-export-v1`） |
-| `GET /export/markdown` | 人类可读周报 |
-| `GET /export/ics` | 日历订阅（`text/calendar`，含 RRULE） |
+| 端点                   | 说明                                                         |
+| ---------------------- | ------------------------------------------------------------ |
+| `POST /capture`        | 文本 → 解析 → 落 inbox，返回 `{inboxId, draft, suggestions}` |
+| `GET /context/pack`    | 上下文包（`range` + `format`）                               |
+| `GET /export/json`     | 全量导出（`detter-export-v1`）                               |
+| `GET /export/markdown` | 人类可读周报                                                 |
+| `GET /export/ics`      | 日历订阅（`text/calendar`，含 RRULE）                        |
 
 **导出的额外交付**：`Content-Disposition: attachment; filename="detter-2026-11-25.json"`。
 
@@ -59,13 +59,15 @@
 ```
 
 必须支持：
+
 - `initialize` → 返回 `protocolVersion: "2025-06-18"`、`capabilities: { tools: {} }`、`serverInfo`
-- `tools/list` → 19 个工具（`MCP_TOOLS`），每个带 `description` 与 `inputSchema`（JSON Schema）
+- `tools/list` → 全部工具（`MCP_TOOLS`，当前 36 个），每个带 `description` 与 `inputSchema`（JSON Schema）
 - `tools/call` → 执行；返回 `{ content: [{ type: "text", text: <json string> }], isError?: false }`
 - `ping`
 - 错误：`-32601` 方法不存在、`-32602` 参数错误、`-32000` 业务错误（message 人类可读，不含堆栈）
 
 **工具实现要求**：
+
 - 走同一套 repo 层（不要另写 SQL）
 - 写操作必须带 scope 检查（`write`）与 `audit_log`
 - 时间参数统一毫秒时间戳
@@ -86,7 +88,7 @@
 2. `curl -H "Authorization: Bearer dtk_..." /api/v1/tasks` 返回 200。
 3. 只有 `read` scope 的 key 调 `POST /tasks` → 403 `scope_insufficient`。
 4. 吊销 Key 后立刻 401。
-5. `tools/list` 返回 19 个工具且 schema 合法。
+5. `tools/list` 返回 `MCP_TOOLS` 的全部工具且 schema 合法。
 6. `tools/call create_task` 建一条任务 → 四象限（刷新后）能看到。
 7. `tools/call get_agenda` 返回今天的任务。
 8. `get_context_pack` 的 Markdown 粘到任意 AI 里能读懂（人工判断）。

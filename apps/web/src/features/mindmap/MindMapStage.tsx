@@ -553,6 +553,7 @@ export function MindMapStage({
           const target = layout.tree.byId.get(targetId);
           const sortIndex = nextSortIndex(layout.tree, targetId);
           const targetNode = layout.byId.get(targetId);
+          const currentLayoutNode = layout.byId.get(drag.id);
           const finalX = Math.round(node.x + drag.delta.x);
           const finalY = Math.round(node.y + drag.delta.y);
           const targetCenterX = targetNode
@@ -582,7 +583,10 @@ export function MindMapStage({
             : Promise.resolve();
           void expand
             .then(() => moveNodes(mapRef.current.id, moves))
-            .then(() => {
+            .then(async () => {
+              if (currentLayoutNode && side !== currentLayoutNode.side) {
+                await alignChildrenToParent(mapRef.current.id, drag.id);
+              }
               toast({
                 title: "已挂到新节点下",
                 description: target?.text ? `父节点：${target.text}` : undefined,
@@ -615,6 +619,7 @@ export function MindMapStage({
 
       const moveById = new Map(moves.map((move) => [move.id, move]));
       // 拖动跨过父节点的中轴 → 翻转这一支的左右侧，子节点自动跟着换边
+      const flippedIds = new Set<string>();
       const withSide = moves.map((move) => {
         const current = layout.byId.get(move.id);
         if (!current?.parentId || moveById.has(current.parentId)) return move;
@@ -628,11 +633,17 @@ export function MindMapStage({
         if (Math.abs(finalCenterX - parentCenterX) < 1) return move;
         const desired: 1 | -1 = finalCenterX < parentCenterX ? -1 : 1;
         if (desired === current.side) return move;
+        flippedIds.add(move.id);
         return { ...move, side: desired };
       });
-      void moveNodes(mapRef.current.id, withSide).catch(() =>
-        toast({ title: "保存位置失败，请重试", tone: "danger" }),
-      );
+      void moveNodes(mapRef.current.id, withSide)
+        .then(async () => {
+          // 只改 side 还不够：子节点原来的软偏移是按旧侧算的，必须重新对齐到新侧
+          for (const id of flippedIds) {
+            await alignChildrenToParent(mapRef.current.id, id);
+          }
+        })
+        .catch(() => toast({ title: "保存位置失败，请重试", tone: "danger" }));
     },
     [layout, restoreCard, syncDragEdges, toast],
   );
